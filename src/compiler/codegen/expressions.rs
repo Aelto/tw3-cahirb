@@ -9,14 +9,14 @@ use crate::parser::ast::{Op, PropertyRef, VariableRef};
 pub(super) fn array_element(array_type: Type) -> R<Type> {
     match array_type {
         Type::Array { element, .. } => Ok(*element),
-        other => Err(format!("expected array, got {other:?}")),
+        other => Err(format!("expected array, got {other:?}").into()),
     }
 }
 
 pub(super) fn map_entry(map_type: Type) -> R<(Type, Type)> {
     match map_type {
         Type::Map { key, value } => Ok((*key, *value)),
-        other => Err(format!("expected map, got {other:?}")),
+        other => Err(format!("expected map, got {other:?}").into()),
     }
 }
 
@@ -44,14 +44,14 @@ pub(super) fn global_object(name: &str) -> Option<(Op, &'static str)> {
 
 impl<'a> FunctionCompiler<'a> {
     pub(super) fn resolve_ident(&self, name: &str) -> R<Resolved> {
-        if let Some(ty) = self.locals.get(name) {
-            return Ok(Resolved::Local(ty.clone()));
+        if let Some(local) = self.local_binding(name) {
+            return Ok(Resolved::Local(local));
         }
         if let Some(ty) = self.params.get(name) {
             return Ok(Resolved::Param(ty.clone()));
         }
         if let Some(class) = &self.this_class {
-            if let Some(field) = self.symbols.find_field(class, name) {
+            if let Some(field) = self.symbols.find_field(class, name)? {
                 return Ok(Resolved::Field(field.clone()));
             }
         }
@@ -64,7 +64,7 @@ impl<'a> FunctionCompiler<'a> {
             return Ok(Resolved::Global(op, Type::Class(class.to_owned())));
         }
 
-        Err(format!("unknown identifier '{name}'"))
+        Err(format!("unknown identifier '{name}'").into())
     }
 
     pub(super) fn this_type(&self) -> R<Type> {
@@ -74,32 +74,35 @@ impl<'a> FunctionCompiler<'a> {
 
     pub(super) fn parent_class(&self) -> R<String> {
         let class = self.this_class.as_ref().ok_or("'super' outside class")?;
-        self.symbols
+        Ok(self
+            .symbols
             .classes
             .get(class)
             .and_then(|c| c.parent.clone())
-            .ok_or_else(|| format!("{class} has no parent"))
+            .ok_or_else(|| format!("{class} has no parent"))?)
     }
 
     pub(super) fn state_machine(&self) -> R<String> {
         let class = self.this_class.as_ref().ok_or("'parent' outside state")?;
-        self.symbols
+        Ok(self
+            .symbols
             .classes
             .get(class)
             .and_then(|c| c.state_machine.clone())
-            .ok_or_else(|| format!("'parent' used outside state ({class})"))
+            .ok_or_else(|| format!("'parent' used outside state ({class})"))?)
     }
 
     pub(super) fn field_of(&self, ty: &Type, name: &str) -> R<FieldInfo> {
         let class = match ty {
             Type::Class(class) | Type::Struct(class) => class,
-            other => return Err(format!("field '{name}' on non-object {other:?}")),
+            other => return Err(format!("field '{name}' on non-object {other:?}").into()),
         };
 
-        self.symbols
-            .find_field(class, name)
+        Ok(self
+            .symbols
+            .find_field(class, name)?
             .cloned()
-            .ok_or_else(|| format!("unknown field {class}.{name}"))
+            .ok_or_else(|| format!("unknown field {class}.{name}"))?)
     }
 
     pub(super) fn type_of(&self, expr: &Expr) -> R<Type> {
@@ -111,7 +114,8 @@ impl<'a> FunctionCompiler<'a> {
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Null => Type::Null,
             ExprKind::Ident(name) => match self.resolve_ident(name)? {
-                Resolved::Local(ty) | Resolved::Param(ty) | Resolved::Global(_, ty) => ty,
+                Resolved::Local(local) => local.ty,
+                Resolved::Param(ty) | Resolved::Global(_, ty) => ty,
                 Resolved::Field(field) => field.ty,
                 Resolved::EnumConstant(name, _) => Type::Enum(name),
             },
@@ -239,8 +243,8 @@ impl<'a> FunctionCompiler<'a> {
                 self.emit(Op::Null);
             }
             ExprKind::Ident(name) => match self.resolve_ident(name)? {
-                Resolved::Local(_) => {
-                    let name = self.tables.name(name);
+                Resolved::Local(local) => {
+                    let name = self.tables.name(&local.emitted_name);
                     self.emit(Op::LocalVar {
                         name: VariableRef(name),
                     });
@@ -267,7 +271,7 @@ impl<'a> FunctionCompiler<'a> {
                 self.emit(Op::Parent);
                 self.emit(Op::This);
             }
-            ExprKind::Super => return Err("bare 'super'".to_owned()),
+            ExprKind::Super => return Err("bare 'super'".into()),
             ExprKind::Member(object, name) => self.member(object, name)?,
             ExprKind::Call(callee, args) => self.call(callee, args, line)?,
             ExprKind::Index(container, index) => {
@@ -308,15 +312,22 @@ impl<'a> FunctionCompiler<'a> {
             ExprKind::Cast(ty, operand) => {
                 let target = self.symbols.resolve(ty)?;
                 let source = self.type_of(operand)?;
-                match (&source, &target) {
-                    (Type::Class(from), Type::Class(to)) if !self.symbols.is_subclass(from, to) => {
-                        let type_ref = self.tables.class_type(to, self.symbols);
-                        self.emit(Op::DynamicCast { type_ref });
-                    }
-                    _ => {
-                        for op in self.conversion(&source, &target)? {
-                            self.emit(op);
+                let dynamic_cast_target = match (&source, &target) {
+                    (Type::Class(from), Type::Class(to)) => {
+                        if self.symbols.is_subclass(from, to)? {
+                            None
+                        } else {
+                            Some(to.clone())
                         }
+                    }
+                    _ => None,
+                };
+                if let Some(to) = dynamic_cast_target {
+                    let type_ref = self.tables.class_type(&to, self.symbols);
+                    self.emit(Op::DynamicCast { type_ref });
+                } else {
+                    for op in self.conversion(&source, &target)? {
+                        self.emit(op);
                     }
                 }
                 self.expr(operand)?;
@@ -324,7 +335,7 @@ impl<'a> FunctionCompiler<'a> {
             ExprKind::New(ty, owner) => {
                 let class = self.symbols.resolve(ty)?;
                 let Type::Class(class) = class else {
-                    return Err(format!("new on non-class {}", ty.name));
+                    return Err(format!("new on non-class {}", ty.name).into());
                 };
                 let type_ref = self.tables.class_type(&class, self.symbols);
                 self.emit(Op::New { type_ref });

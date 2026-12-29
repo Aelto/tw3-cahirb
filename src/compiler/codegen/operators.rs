@@ -38,7 +38,7 @@ pub(super) fn operator_prefix(op: &str) -> R<&'static str> {
         "<=" => "LessEqual",
         ">" => "Greater",
         ">=" => "GreaterEqual",
-        other => return Err(format!("unsupported operator {other}")),
+        other => return Err(format!("unsupported operator {other}").into()),
     })
 }
 
@@ -117,7 +117,7 @@ impl<'a> FunctionCompiler<'a> {
                     other => other.clone(),
                 },
             }),
-            _ => Err(format!("no operator {op} for {left:?} and {right:?}")),
+            _ => Err(format!("no operator {op} for {left:?} and {right:?}").into()),
         }
     }
 
@@ -179,7 +179,7 @@ impl<'a> FunctionCompiler<'a> {
             (Type::Struct(_), Type::Struct(_)) => vec![],
             (Type::Primitive(_), _) | (_, Type::Primitive(_)) => vec![],
             (_, Type::Void) => vec![],
-            _ => return Err(format!("cannot convert {from:?} to {to:?}")),
+            _ => return Err(format!("cannot convert {from:?} to {to:?}").into()),
         })
     }
 
@@ -281,6 +281,6 @@ impl<'a> FunctionCompiler<'a> {
             }
         }
 
-        Err(format!("no operator {op} for {target_type:?} and {value_type:?}"))
+        Err(format!("no operator {op} for {target_type:?} and {value_type:?}").into())
     }
 }

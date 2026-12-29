@@ -6,14 +6,15 @@ use super::{
     },
     codegen::{
         builder::{BytecodeBuilder, Slot},
-        compile_body, Wrap,
+        CompiledBody, compile_body, Wrap,
     },
     parser::parse_source,
     symbols::{Symbols, Type},
     tables::BlobTables,
     SourceFile,
 };
-use crate::parser::ast::{FunctionRef, ImportTypeRef, Op};
+use crate::parser::ast::{FunctionDefinition, FunctionRef, ImportTypeRef, Op};
+use crate::parser::RsBlob;
 
 fn type_ref(name: &str) -> TypeRef {
     TypeRef {
@@ -50,6 +51,62 @@ fn function_with_body(body: Vec<Stmt>) -> FunctionDecl {
         annotation: None,
         line: 1,
     }
+}
+
+fn symbols_for_file(file: &SourceFile) -> super::CompileResult<Symbols> {
+    let mut symbols = Symbols::default();
+    symbols.add_type_names(std::slice::from_ref(file));
+    symbols.add_members(std::slice::from_ref(file))?;
+    Ok(symbols)
+}
+
+fn compile_named_function_result(
+    source: &str,
+    name: &str,
+) -> super::CompileResult<(CompiledBody, BlobTables)> {
+    let file = SourceFile::new("test.ws", parse_source(source, false)?);
+    let symbols = symbols_for_file(&file)?;
+    let decl = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Function(decl) if decl.name == name => Some(decl),
+            _ => None,
+        })
+        .ok_or_else(|| super::Diagnostic::new(format!("function {name} not found")))?;
+    let mut tables = BlobTables::default();
+    let compiled = compile_body(&symbols, &mut tables, decl, None, Wrap::None)?;
+    Ok((compiled, tables))
+}
+
+fn compile_source_function_result(
+    source: &str,
+) -> super::CompileResult<(CompiledBody, BlobTables)> {
+    compile_named_function_result(source, "testFunction")
+}
+
+fn assemble_source_result(source: &str) -> super::CompileResult<RsBlob> {
+    let file = SourceFile::new("test.ws", parse_source(source, false)?);
+    let symbols = symbols_for_file(&file)?;
+    super::assemble::assemble(&symbols, std::slice::from_ref(&file))
+}
+
+fn return_type_name(blob: &RsBlob, function: &FunctionDefinition) -> Option<String> {
+    function
+        .return_type
+        .as_ref()
+        .map(|property| blob.string_table[property.type_name.string_index() as usize].clone())
+}
+
+fn local_var_names(compiled: &CompiledBody, tables: &BlobTables) -> Vec<String> {
+    compiled
+        .instructions
+        .iter()
+        .filter_map(|instruction| match &instruction.op {
+            Op::LocalVar { name } => Some(tables.strings[name.0.string_index() as usize].clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -533,4 +590,628 @@ fn assembler_returns_diagnostics_instead_of_a_partial_blob() {
     assert_eq!(error.path, Some(PathBuf::from("bad.ws")));
     assert_eq!(error.line, Some(12));
     assert!(error.to_string().contains("unknown identifier"));
+}
+
+#[test]
+fn function_signatures_share_explicit_and_default_returns() {
+    let source = r#"
+        function globalDefault() {}
+        function globalExplicit(): int {}
+        event globalEvent() {}
+        event globalEventExplicit(): string {}
+        class Example {
+            function methodDefault() {}
+            function methodExplicit(): int {}
+            event methodEvent() {}
+            event methodEventExplicit(): bool {}
+        }
+    "#;
+    let file = SourceFile::new("signatures.ws", parse_source(source, false).unwrap());
+    let symbols = symbols_for_file(&file).expect("signatures should resolve");
+
+    assert_eq!(symbols.functions["globalDefault"].return_type, Type::Void);
+    assert_eq!(symbols.functions["globalExplicit"].return_type, Type::Int);
+    assert_eq!(symbols.functions["globalEvent"].return_type, Type::Bool);
+    assert_eq!(
+        symbols.functions["globalEventExplicit"].return_type,
+        Type::String
+    );
+    let methods = &symbols.classes["Example"].methods;
+    assert_eq!(methods["methodDefault"].return_type, Type::Void);
+    assert_eq!(methods["methodExplicit"].return_type, Type::Int);
+    assert_eq!(methods["methodEvent"].return_type, Type::Bool);
+    assert_eq!(methods["methodEventExplicit"].return_type, Type::Bool);
+
+    let blob = assemble_source_result(source).expect("signatures should assemble");
+    let global_returns = blob
+        .global_functions
+        .iter()
+        .map(|function| return_type_name(&blob, function))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        global_returns,
+        vec![
+            None,
+            Some("Int32".to_owned()),
+            Some("Bool".to_owned()),
+            Some("String".to_owned())
+        ]
+    );
+
+    let method_returns = blob.classes[0]
+        .functions
+        .iter()
+        .map(|function| return_type_name(&blob, function))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        method_returns,
+        vec![
+            None,
+            Some("Int32".to_owned()),
+            Some("Bool".to_owned()),
+            Some("Bool".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn nested_locals_shadow_without_changing_outer_bindings() {
+    let source = r#"
+        function testFunction() {
+            var value: int = 1;
+            {
+                var value: string = "nested";
+                value = "updated";
+            }
+            value = 2;
+        }
+    "#;
+    let (compiled, tables) =
+        compile_source_function_result(source).expect("nested shadowing should compile");
+
+    assert_eq!(compiled.locals.len(), 2);
+    assert_eq!(compiled.locals[0].1, Type::Int);
+    assert_eq!(compiled.locals[1].1, Type::String);
+    assert_ne!(compiled.locals[0].0, compiled.locals[1].0);
+    assert_eq!(
+        local_var_names(&compiled, &tables),
+        vec![
+            compiled.locals[0].0.clone(),
+            compiled.locals[1].0.clone(),
+            compiled.locals[1].0.clone(),
+            compiled.locals[0].0.clone(),
+        ]
+    );
+}
+
+#[test]
+fn sibling_scopes_can_reuse_a_local_name() {
+    let source = r#"
+        function testFunction(flag: bool) {
+            if (flag) {
+                var item: int = 1;
+                item = 2;
+            } else {
+                var item: string = "else";
+                item = "updated";
+            }
+        }
+    "#;
+    let (compiled, tables) =
+        compile_source_function_result(source).expect("sibling scopes should compile");
+
+    assert_eq!(compiled.locals.len(), 2);
+    assert_eq!(compiled.locals[0].1, Type::Int);
+    assert_eq!(compiled.locals[1].1, Type::String);
+    assert_ne!(compiled.locals[0].0, compiled.locals[1].0);
+    assert_eq!(
+        local_var_names(&compiled, &tables),
+        vec![
+            compiled.locals[0].0.clone(),
+            compiled.locals[0].0.clone(),
+            compiled.locals[1].0.clone(),
+            compiled.locals[1].0.clone(),
+        ]
+    );
+}
+
+#[test]
+fn duplicate_locals_in_one_scope_are_diagnosed() {
+    let error = compile_source_function_result(
+        "function testFunction() { var value: int; var value: string; }",
+    )
+    .err()
+    .expect("same-scope duplicate should fail");
+    assert!(error.to_string().contains("duplicate declaration 'value'"));
+
+    let error = compile_source_function_result(
+        "function testFunction() { { var value: int; var value: string; } }",
+    )
+    .err()
+    .expect("nested same-scope duplicate should fail");
+    assert!(error.to_string().contains("duplicate declaration 'value'"));
+}
+
+#[test]
+fn nested_locals_may_shadow_parameters_but_outer_duplicates_cannot() {
+    let source = r#"
+        function testFunction(value: int) {
+            {
+                var value: string = "nested";
+                value = "updated";
+            }
+            value = 1;
+        }
+    "#;
+    let (compiled, tables) =
+        compile_source_function_result(source).expect("nested parameter shadowing should compile");
+    assert_eq!(compiled.locals.len(), 1);
+    assert_eq!(compiled.locals[0].1, Type::String);
+    assert_eq!(
+        local_var_names(&compiled, &tables),
+        vec![compiled.locals[0].0.clone(), compiled.locals[0].0.clone()]
+    );
+
+    let error =
+        compile_source_function_result("function testFunction(value: int) { var value: string; }")
+            .err()
+            .expect("parameter/body duplicate should fail");
+    assert!(error.to_string().contains("duplicate declaration 'value'"));
+}
+
+#[test]
+fn normal_calls_validate_required_optional_and_extra_arguments() {
+    let missing = compile_named_function_result(
+        r#"
+            function callee(required: int, optional maybe: string) {}
+            function caller() { callee(); }
+        "#,
+        "caller",
+    )
+    .err()
+    .expect("missing required argument should fail");
+    assert!(
+        missing.to_string().contains("missing required argument"),
+        "{missing:?}"
+    );
+
+    let extra = compile_named_function_result(
+        r#"
+            function callee(required: int, optional maybe: string) {}
+            function caller() { callee(1, "x", true); }
+        "#,
+        "caller",
+    )
+    .err()
+    .expect("extra argument should fail");
+    assert!(extra.to_string().contains("too many arguments"));
+
+    compile_named_function_result(
+        r#"
+            function callee(required: int, optional maybe: string) {}
+            function caller() {
+                callee(1);
+                callee(1,);
+            }
+        "#,
+        "caller",
+    )
+    .expect("omitted optional parameters should compile");
+
+    compile_named_function_result(
+        r#"
+            function callee(optional maybe: int, required: string) {}
+            function caller() { callee(, "x"); }
+        "#,
+        "caller",
+    )
+    .expect("an optional hole should preserve the required argument position");
+}
+
+#[test]
+fn constructors_require_exact_field_arguments() {
+    let compile = |call: &str| {
+        compile_named_function_result(
+            &format!(
+                r#"
+                    struct Pair {{ var first: int; var second: string; }}
+                    function caller() {{ {call}; }}
+                "#
+            ),
+            "caller",
+        )
+    };
+
+    let (compiled, _) =
+        compile("Pair(1, \"x\")").expect("exact constructor arguments should compile");
+    assert!(
+        compiled
+            .instructions
+            .iter()
+            .any(|instruction| { matches!(instruction.op, Op::Constructor { num_params: 2, .. }) })
+    );
+
+    let missing = compile("Pair(1)")
+        .err()
+        .expect("missing constructor field should fail");
+    assert!(missing.to_string().contains("expected 2 arguments, got 1"));
+
+    let omitted = compile("Pair(1,)")
+        .err()
+        .expect("omitted constructor field should fail");
+    assert!(omitted.to_string().contains("missing required argument"));
+
+    let extra = compile("Pair(1, \"x\", true)")
+        .err()
+        .expect("extra constructor field should fail");
+    assert!(extra.to_string().contains("too many arguments"));
+}
+
+#[test]
+fn fixed_array_and_map_methods_use_the_shared_arity_checks() {
+    let error = compile_source_function_result(
+        "function testFunction() { var values: array<int>; values.PushBack(); }",
+    )
+    .err()
+    .expect("missing array argument should fail");
+    assert!(error.to_string().contains("expected 1 arguments, got 0"));
+
+    let error = compile_source_function_result(
+        "function testFunction() { var values: map<string, int>; values.Contains(1, 2); }",
+    )
+    .err()
+    .expect("extra map argument should fail");
+    assert!(error.to_string().contains("too many arguments"));
+}
+
+#[test]
+fn symbol_inheritance_rejects_cycles_and_self_parents() {
+    let cycle = SourceFile::new(
+        "cycle.ws",
+        parse_source("class A extends B {} class B extends A {}", false).unwrap(),
+    );
+    let mut symbols = Symbols::default();
+    symbols.add_type_names(std::slice::from_ref(&cycle));
+    let error = symbols
+        .validate_inheritance()
+        .err()
+        .expect("inheritance cycle should fail");
+    assert!(error.to_string().contains("inheritance cycle"));
+
+    let self_parent = SourceFile::new(
+        "self.ws",
+        parse_source("class A extends A {}", false).unwrap(),
+    );
+    let mut symbols = Symbols::default();
+    symbols.add_type_names(std::slice::from_ref(&self_parent));
+    let error = symbols
+        .validate_inheritance()
+        .err()
+        .expect("self-parent should fail");
+    assert!(error.to_string().contains("cannot inherit from itself"));
+}
+
+#[test]
+fn assembly_class_order_reports_cycles_and_self_parents() {
+    let error = assemble_source_result("class A extends B {} class B extends A {}")
+        .err()
+        .expect("assembly should not drop a cyclic class");
+    assert!(error.to_string().contains("inheritance cycle"));
+    assert_eq!(error.path, Some(PathBuf::from("test.ws")));
+
+    let error = assemble_source_result("class A extends A {}")
+        .err()
+        .expect("assembly should diagnose a self-parent");
+    assert!(error.to_string().contains("cannot inherit from itself"));
+}
+
+#[test]
+fn rtti_property_inheritance_walk_is_cycle_safe() {
+    use super::rtti::{Rtti, RttiClass};
+
+    // Override both symbol classes with acyclic script declarations. This
+    // ensures the RTTI-only graph, rather than symbol validation, is exercised.
+    let file = SourceFile::new(
+        "rtti-cycle.ws",
+        parse_source("class A {} class B {}", false).unwrap(),
+    );
+    let mut symbols = symbols_for_file(&file).expect("script symbols should resolve");
+    let rtti = Rtti {
+        classes: vec![
+            RttiClass {
+                name: "A".to_owned(),
+                base: Some("B".to_owned()),
+                properties: vec![("value".to_owned(), "int".to_owned())],
+            },
+            RttiClass {
+                name: "B".to_owned(),
+                base: Some("A".to_owned()),
+                properties: Vec::new(),
+            },
+        ],
+        ..Default::default()
+    };
+    symbols.add_rtti_classes(&rtti);
+    let error = symbols
+        .add_rtti_properties(&rtti)
+        .err()
+        .expect("RTTI cycle should fail");
+    assert!(error.to_string().contains("RTTI inheritance cycle"));
+
+    let property_free = Rtti {
+        classes: vec![
+            RttiClass {
+                name: "A".to_owned(),
+                base: Some("B".to_owned()),
+                properties: Vec::new(),
+            },
+            RttiClass {
+                name: "B".to_owned(),
+                base: Some("A".to_owned()),
+                properties: Vec::new(),
+            },
+        ],
+        ..Default::default()
+    };
+    let error = symbols
+        .add_rtti_properties(&property_free)
+        .err()
+        .expect("property-free RTTI cycles should also fail");
+    assert!(error.to_string().contains("RTTI inheritance cycle"));
+}
+
+#[test]
+fn valid_inheritance_is_ordered_and_external_parents_are_roots() {
+    let source = r#"
+        class Child extends Base {}
+        class Base { var value: int; }
+        class ExternalChild extends VanillaBase {}
+    "#;
+    let file = SourceFile::new("valid-inheritance.ws", parse_source(source, false).unwrap());
+    let symbols = symbols_for_file(&file).expect("valid symbols should resolve");
+    symbols.validate_inheritance().expect("valid hierarchy");
+    let field = symbols
+        .find_field("Child", "value")
+        .expect("inheritance lookup should be checked")
+        .expect("inherited field should be found");
+    assert_eq!(field.owner, "Base");
+
+    let blob = assemble_source_result(source).expect("valid classes should assemble");
+    let names = blob
+        .classes
+        .iter()
+        .map(|class| blob.string_table[class.name.string_index() as usize].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["Base", "Child", "ExternalChild"]);
+}
+
+#[test]
+fn loop_and_switch_bodies_use_nested_scopes() {
+    let source = r#"
+        function testFunction(flag: bool) {
+            var value: int = 0;
+            while (flag) {
+                var value: string = "loop";
+                value = "updated";
+                break;
+            }
+            switch (flag) {
+                case true: {
+                    var value: bool = true;
+                    value = false;
+                }
+                default: {
+                    var value: float = 1.0;
+                }
+            }
+            value = 1;
+        }
+    "#;
+    let (compiled, tables) =
+        compile_source_function_result(source).expect("loop and switch scopes should compile");
+
+    assert_eq!(
+        compiled
+            .locals
+            .iter()
+            .map(|local| local.1.clone())
+            .collect::<Vec<_>>(),
+        vec![Type::Int, Type::String, Type::Bool, Type::Float]
+    );
+    let names = compiled
+        .locals
+        .iter()
+        .map(|local| local.0.clone())
+        .collect::<Vec<_>>();
+    let mut unique = names.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len());
+    assert_eq!(local_var_names(&compiled, &tables).last(), Some(&names[0]));
+}
+
+#[test]
+fn constructor_parameter_count_cannot_wrap_u8() {
+    let fields = (0..256)
+        .map(|index| format!("var f{index}: int;"))
+        .collect::<String>();
+    let args = (0..256)
+        .map(|index| index.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let source = format!("struct Huge {{ {fields} }} function caller() {{ Huge({args}); }}");
+    let error = compile_named_function_result(&source, "caller")
+        .err()
+        .expect("256 constructor fields should not wrap num_params");
+    assert!(error.to_string().contains("too many fields (256)"));
+}
+
+#[test]
+fn return_statements_match_signature_voidness() {
+    let invalid = [
+        ("function testFunction() { return 1; }", "value return in void function"),
+        ("function testFunction(): void { return 1; }", "value return in void function"),
+        ("function testFunction(): int { return; }", "bare return in non-void function"),
+        ("event testFunction() { return; }", "bare return in non-void function"),
+    ];
+    for (source, expected) in invalid {
+        let error = compile_source_function_result(source)
+            .err()
+            .expect("invalid return statement should fail");
+        assert!(error.to_string().contains(expected), "{source}: {error}");
+    }
+
+    let valid = [
+        "function testFunction() { return; }",
+        "function testFunction(): void { return; }",
+        "function testFunction(): int { return 1; }",
+        "event testFunction() { return true; }",
+        "event testFunction(): void { return; }",
+        "event testFunction(): int { return 1; }",
+    ];
+    for source in valid {
+        compile_source_function_result(source)
+            .expect("return statement should match its signature");
+    }
+}
+
+#[test]
+fn initializer_resolves_outer_binding_before_shadow_is_installed() {
+    let source = r#"
+        function testFunction() {
+            var value: int = 1;
+            {
+                var value: string = value;
+            }
+        }
+    "#;
+    let (compiled, tables) = compile_source_function_result(source)
+        .expect("outer initializer binding should compile");
+    let names = compiled.locals.iter().map(|local| local.0.clone()).collect::<Vec<_>>();
+
+    assert!(compiled.instructions.iter().any(|instruction| {
+        matches!(instruction.op, Op::IntToString)
+    }));
+    assert_eq!(
+        local_var_names(&compiled, &tables),
+        vec![names[0].clone(), names[1].clone(), names[0].clone()]
+    );
+}
+
+#[test]
+fn multi_name_declarations_install_after_initializers_and_reject_duplicates() {
+    let source = r#"
+        function testFunction() {
+            var value: int = 1;
+            {
+                var value, other: string = value;
+                value = "updated";
+            }
+        }
+    "#;
+    let (compiled, _) = compile_source_function_result(source)
+        .expect("multi-name initializer should use outer bindings");
+    assert_eq!(
+        compiled.locals.iter().map(|local| local.1.clone()).collect::<Vec<_>>(),
+        vec![Type::Int, Type::String, Type::String]
+    );
+    assert_eq!(
+        compiled.instructions.iter().filter(|instruction| {
+            matches!(instruction.op, Op::IntToString)
+        }).count(),
+        2
+    );
+
+    let error = compile_source_function_result(
+        "function testFunction() { var value, value: int; }",
+    )
+    .err()
+    .expect("duplicate names in one declaration should fail");
+    assert!(error.to_string().contains("duplicate declaration 'value'"));
+}
+
+#[test]
+fn switch_case_labels_use_enclosing_scope() {
+    let source = r#"
+        function testFunction() {
+            var caseValue: int = 1;
+            switch (caseValue) {
+                case 1: var caseValue: string = "inner";
+                case caseValue: {
+                }
+            }
+        }
+    "#;
+    let (compiled, tables) = compile_source_function_result(source)
+        .expect("case label should resolve in the enclosing scope");
+    let names = compiled.locals.iter().map(|local| local.0.clone()).collect::<Vec<_>>();
+
+    assert!(!compiled.instructions.iter().any(|instruction| {
+        matches!(instruction.op, Op::StringToInt)
+    }));
+    assert_eq!(local_var_names(&compiled, &tables).last(), Some(&names[0]));
+}
+
+#[test]
+fn wrap_and_replace_plans_use_target_signatures() {
+    let blob = assemble_source_result(
+        r#"
+            event Foo() {}
+            @wrapMethod function Foo() {}
+            function ReplaceTarget(): int {}
+            @replaceMethod function ReplaceTarget() { return 1; }
+        "#,
+    )
+    .expect("matching wrap and replace declarations should assemble");
+
+    let wrapped = &blob.ext_wrap_functions[0];
+    assert_eq!(return_type_name(&blob, wrapped), Some("Bool".to_owned()));
+    assert_ne!(wrapped.flags & 0x20, 0);
+
+    let replaced = &blob.ext_replace_global_functions[0];
+    assert_eq!(return_type_name(&blob, replaced), Some("Int32".to_owned()));
+}
+
+#[test]
+fn wrap_and_replace_plans_reject_target_signature_mismatches() {
+    let sources = [
+        "event Foo() {}\n@wrapMethod function Foo(): string {}",
+        "function Foo(value: int): int {}\n@wrapMethod function Foo(value: string): int {}",
+        "function Foo(): int {}\n@replaceMethod function Foo(): string {}",
+    ];
+    for source in sources {
+        let error = assemble_source_result(source)
+            .err()
+            .expect("target signature mismatch should fail");
+        assert!(error.to_string().contains("signature mismatch"), "{error}");
+    }
+}
+
+#[test]
+fn unannotated_global_events_emit_kind_flags() {
+    let blob = assemble_source_result("event globalEvent() {}")
+        .expect("global event should assemble");
+    assert_ne!(blob.global_functions[0].flags & 0x20, 0);
+}
+
+#[test]
+fn struct_inheritance_is_rejected_explicitly() {
+    let file = SourceFile::new(
+        "struct-inheritance.ws",
+        parse_source(
+            "struct Base { var value: int; } struct Child extends Base { var other: string; }",
+            false,
+        )
+        .expect("struct inheritance should parse"),
+    );
+    let error = super::assemble::assemble(&Symbols::default(), std::slice::from_ref(&file))
+        .err()
+        .expect("unsupported struct inheritance should fail assembly");
+    assert!(error.to_string().contains("struct inheritance is not supported"));
+    assert_eq!(error.path, Some(PathBuf::from("struct-inheritance.ws")));
+
+    let error = symbols_for_file(&file)
+        .err()
+        .expect("unsupported struct inheritance should fail symbol building");
+    assert!(error.to_string().contains("struct inheritance is not supported"));
 }

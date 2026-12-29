@@ -8,6 +8,48 @@ use super::super::SourceFile;
 use super::model::*;
 use super::types::*;
 
+type RttiDeclarations<'a> = HashMap<&'a str, (Option<&'a str>, HashSet<&'a str>)>;
+
+/// Return the known RTTI ancestors, or diagnose a cycle/self-parent. Unknown
+/// external parents terminate the walk and are therefore valid vanilla roots.
+fn rtti_hierarchy(declared: &RttiDeclarations<'_>, class: &str) -> CompileResult<Vec<String>> {
+    let mut chain = vec![class.to_owned()];
+    let mut visited = HashSet::from([class.to_owned()]);
+    let mut current = declared.get(class).and_then(|(base, _)| *base);
+
+    while let Some(name) = current {
+        if !visited.insert(name.to_owned()) {
+            chain.push(name.to_owned());
+            return Err(Diagnostic::new(format!(
+                "RTTI inheritance cycle: {}",
+                chain.join(" -> ")
+            )));
+        }
+        let Some((base, _)) = declared.get(name) else {
+            break;
+        };
+        chain.push(name.to_owned());
+        current = *base;
+    }
+    Ok(chain)
+}
+
+fn rtti_property_inherited(
+    declared: &RttiDeclarations<'_>,
+    class: &str,
+    property: &str,
+) -> CompileResult<bool> {
+    for ancestor in rtti_hierarchy(declared, class)?.iter().skip(1) {
+        if declared
+            .get(ancestor.as_str())
+            .is_some_and(|(_, properties)| properties.contains(property))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Symbols {
     pub fn add_enums(&mut self, files: &[SourceFile], is_script: bool) {
         for file in files {
@@ -96,6 +138,12 @@ impl Symbols {
         for item in &file.items {
             match item {
                 Item::Class(decl) => {
+                    if decl.is_struct && decl.parent.is_some() {
+                        return Err(Diagnostic::in_file(
+                            file.path.clone(),
+                            format!("struct inheritance is not supported: {}", decl.name),
+                        ));
+                    }
                     let key = class_key(decl);
                     for field in &decl.fields {
                         let ty = self.resolve(&field.ty)?;
@@ -106,7 +154,7 @@ impl Symbols {
                     for method in &decl.methods {
                         let info = self
                             .function_info(method, Some(key.clone()))
-                            .map_err(|error| Diagnostic::new(error).with_line(method.line))?;
+                            .map_err(|error| error.with_line_if_missing(method.line))?;
                         let class = self.classes.get_mut(&key).unwrap();
                         class.methods.entry(method.name.clone()).or_insert(Rc::new(info));
                     }
@@ -119,7 +167,7 @@ impl Symbols {
                         (Some(AnnotationKind::AddMethod), Some(class)) => {
                             let info = self
                                 .function_info(decl, Some(class.clone()))
-                                .map_err(|error| Diagnostic::new(error).with_line(decl.line))?;
+                                .map_err(|error| error.with_line_if_missing(decl.line))?;
                             self.classes
                                 .get_mut(&class)
                                 .ok_or_else(|| {
@@ -132,7 +180,7 @@ impl Symbols {
                         (None, _) => {
                             let info = self
                                 .function_info(decl, None)
-                                .map_err(|error| Diagnostic::new(error).with_line(decl.line))?;
+                                .map_err(|error| error.with_line_if_missing(decl.line))?;
                             self.functions
                                 .entry(decl.name.clone())
                                 .or_insert(Rc::new(info));
@@ -203,8 +251,13 @@ impl Symbols {
         }
     }
 
-    pub fn add_rtti_properties(&mut self, rtti: &Rtti) {
-        let declared: HashMap<&str, (Option<&str>, HashSet<&str>)> = rtti
+    pub fn add_rtti_properties(&mut self, rtti: &Rtti) -> CompileResult<()> {
+        // Script and native symbol hierarchies are checked before any RTTI
+        // property is inherited. The RTTI walk below also checks its own graph
+        // because a script class can override a native class of the same name.
+        self.validate_inheritance()?;
+
+        let declared: RttiDeclarations<'_> = rtti
             .classes
             .iter()
             .map(|c| {
@@ -218,29 +271,22 @@ impl Symbols {
             })
             .collect();
 
-        let inherited = |class: &str, property: &str| {
-            let mut current = declared.get(class).and_then(|(base, _)| *base);
-            while let Some(name) = current {
-                let Some((base, properties)) = declared.get(name) else {
-                    return false;
-                };
-                if properties.contains(property) {
-                    return true;
-                }
-                current = *base;
-            }
-            false
-        };
+        // Validate every native hierarchy, even if it has no properties. This
+        // keeps a property-free cycle from passing unnoticed.
+        for native in &rtti.classes {
+            rtti_hierarchy(&declared, &native.name)?;
+        }
 
         for native in &rtti.classes {
             for (name, type_name) in &native.properties {
-                if inherited(&native.name, name) {
+                if rtti_property_inherited(&declared, &native.name, name)? {
                     continue;
                 }
                 let ty = self.resolve_rtti(type_name);
                 self.set_native_field(&native.name, name, ty);
             }
         }
+        Ok(())
     }
 
     fn set_native_field(&mut self, class: &str, name: &str, ty: Type) {
@@ -278,32 +324,14 @@ impl Symbols {
         &self,
         decl: &FunctionDecl,
         owner: Option<String>,
-    ) -> Result<FunctionInfo, String> {
-        let params = decl
-            .params
-            .iter()
-            .map(|p| {
-                Ok(ParamInfo {
-                    name: p.name.clone(),
-                    ty: self.resolve(&p.ty)?,
-                    is_optional: p.is_optional,
-                    is_out: p.is_out,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()
-            .map_err(|e| format!("{}: {e}", decl.name))?;
-
-        let return_type = match &decl.return_type {
-            Some(ty) => self.resolve(ty).map_err(|e| format!("{}: {e}", decl.name))?,
-            None if decl.specifiers.is_event => Type::Bool,
-            None => Type::Void,
-        };
+    ) -> CompileResult<FunctionInfo> {
+        let signature = FunctionSignature::from_decl(self, decl)?;
 
         Ok(FunctionInfo {
             name: decl.name.clone(),
             owner,
-            params,
-            return_type,
+            params: signature.params,
+            return_type: signature.return_type,
             specifiers: decl.specifiers.clone(),
         })
     }

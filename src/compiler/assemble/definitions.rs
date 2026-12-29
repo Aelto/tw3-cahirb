@@ -1,7 +1,7 @@
 use super::plans::{ClassPlan, FunctionPlan};
 use super::super::ast::*;
 use super::super::error::Diagnostic;
-use super::super::symbols::Type;
+use super::super::symbols::{FunctionSignature, Type};
 use super::super::type_names::definition_type_name;
 use super::{Assembler, R};
 use crate::parser::ast::{
@@ -178,21 +178,21 @@ impl Assembler<'_> {
         let name = self.tables.name(&decl.name);
         let override_class = self.tables.name(&plan.override_class);
 
-        let return_type = match &decl.return_type {
-            Some(ty) => match self.symbols.resolve(ty)? {
-                Type::Void => None,
-                ty => Some(self.property("__return", &ty, 0x40, "")),
-            },
-            None => None,
+        let signature = match plan.signature {
+            Some(signature) => signature,
+            None => FunctionSignature::from_decl(self.symbols, decl)?,
+        };
+        let return_type = match signature.return_type {
+            Type::Void => None,
+            ty => Some(self.property("__return", &ty, 0x40, "")),
         };
 
         let mut parameters = Vec::new();
-        for param in &decl.params {
-            let ty = self.symbols.resolve(&param.ty)?;
+        for param in &signature.params {
             let flags = 0x80
                 | if param.is_out { 0x200 } else { 0 }
                 | if param.is_optional { 0x400 } else { 0 };
-            parameters.push(self.property(&param.name, &ty, flags, ""));
+            parameters.push(self.property(&param.name, &param.ty, flags, ""));
         }
 
         let locals = compiled

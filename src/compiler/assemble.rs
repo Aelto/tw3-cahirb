@@ -58,6 +58,15 @@ pub fn assemble(symbols: &Symbols, mod_files: &[SourceFile]) -> R<RsBlob> {
         })
         .collect();
 
+    for (file, decl) in &structs {
+        if decl.parent.is_some() {
+            return Err(Diagnostic::in_file(
+                file.path.clone(),
+                format!("struct inheritance is not supported: {}", decl.name),
+            ));
+        }
+    }
+
     let classes: Vec<SourceClass> = items
         .iter()
         .filter_map(|source| match source.item {
@@ -73,9 +82,9 @@ pub fn assemble(symbols: &Symbols, mod_files: &[SourceFile]) -> R<RsBlob> {
         .copied()
         .partition(|class| class.decl.state_machine_of.is_some());
 
-    let mut class_plans: Vec<ClassPlan> = class_order(&plain)
+    let mut class_plans: Vec<ClassPlan> = class_order(&plain)?
         .into_iter()
-        .chain(class_order(&states))
+        .chain(class_order(&states)?)
         .map(|class| {
             let source_path = class.file.path.as_path();
             ClassPlan {

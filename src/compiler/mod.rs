@@ -53,7 +53,8 @@ pub fn compile(input: &CompileInput) -> CompileResult<crate::parser::RsBlob> {
 
     symbols.add_members(&mod_files)?;
     symbols.add_members(&vanilla_files)?;
-    symbols.add_rtti_properties(&rtti);
+    symbols.validate_inheritance()?;
+    symbols.add_rtti_properties(&rtti)?;
 
     assemble::assemble(&symbols, &mod_files)
 }

@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::super::ast::TypeRef;
+use super::super::error::{CompileResult, Diagnostic};
 use super::model::{FieldInfo, FunctionInfo, Symbols};
 use super::types::{ArrayLayout, Type};
 
@@ -61,54 +63,90 @@ impl Symbols {
         })
     }
 
-    pub fn find_field(&self, class: &str, name: &str) -> Option<&FieldInfo> {
-        let mut current = Some(class);
-        let mut depth = 0;
-        while let Some(class_name) = current {
-            let class = self.classes.get(class_name)?;
-            if let Some(field) = class.fields.get(name) {
-                return Some(field);
-            }
-            current = class.parent.as_deref();
-            depth += 1;
-            if depth > 64 {
-                return None;
-            }
+    /// Check every known class hierarchy. A parent not present in `classes` is
+    /// an external vanilla root and is deliberately accepted.
+    pub fn validate_inheritance(&self) -> CompileResult<()> {
+        let mut class_names = self.classes.keys().cloned().collect::<Vec<_>>();
+        class_names.sort();
+        for class in class_names {
+            self.inheritance_chain(&class)?;
         }
-        None
+        Ok(())
     }
 
-    pub fn find_method(&self, class: &str, name: &str) -> Option<Rc<FunctionInfo>> {
-        let mut current = Some(class);
-        let mut depth = 0;
-        while let Some(class_name) = current {
-            let class = self.classes.get(class_name)?;
-            if let Some(method) = class.methods.get(name) {
-                return Some(method.clone());
-            }
-            current = class.parent.as_deref();
-            depth += 1;
-            if depth > 64 {
-                return None;
-            }
-        }
-        None
-    }
+    /// Return the known hierarchy walk, including an external root name when
+    /// one is encountered. The position map makes cycles diagnostic rather than
+    /// silently truncating a lookup.
+    fn inheritance_chain(&self, class: &str) -> CompileResult<Vec<String>> {
+        let mut chain = Vec::new();
+        let mut positions: HashMap<String, usize> = HashMap::new();
+        let mut current = Some(class.to_owned());
 
-    pub fn is_subclass(&self, class: &str, ancestor: &str) -> bool {
-        let mut current = Some(class);
-        let mut depth = 0;
         while let Some(name) = current {
-            if name == ancestor {
-                return true;
+            if let Some(start) = positions.get(&name) {
+                let mut cycle = chain[*start..].to_vec();
+                cycle.push(name);
+                return Err(Diagnostic::new(format!(
+                    "inheritance cycle: {}",
+                    cycle.join(" -> ")
+                )));
             }
-            current = self.classes.get(name).and_then(|c| c.parent.as_deref());
-            depth += 1;
-            if depth > 64 {
-                return false;
+
+            positions.insert(name.clone(), chain.len());
+            chain.push(name.clone());
+            let Some(info) = self.classes.get(&name) else {
+                // Unknown external vanilla parents are roots, not errors.
+                break;
+            };
+            if info.parent.as_deref() == Some(name.as_str()) {
+                return Err(Diagnostic::new(format!(
+                    "class '{name}' cannot inherit from itself"
+                )));
+            }
+            current = info.parent.clone();
+        }
+
+        Ok(chain)
+    }
+
+    pub fn find_field<'a>(
+        &'a self,
+        class: &str,
+        name: &str,
+    ) -> CompileResult<Option<&'a FieldInfo>> {
+        for class_name in self.inheritance_chain(class)? {
+            if let Some(field) = self
+                .classes
+                .get(&class_name)
+                .and_then(|info| info.fields.get(name))
+            {
+                return Ok(Some(field));
             }
         }
-        false
+        Ok(None)
+    }
+
+    pub fn find_method(&self, class: &str, name: &str) -> CompileResult<Option<Rc<FunctionInfo>>> {
+        for class_name in self.inheritance_chain(class)? {
+            if let Some(method) = self
+                .classes
+                .get(&class_name)
+                .and_then(|info| info.methods.get(name))
+            {
+                return Ok(Some(method.clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn is_subclass(&self, class: &str, ancestor: &str) -> CompileResult<bool> {
+        if class == ancestor {
+            return Ok(true);
+        }
+        Ok(self
+            .inheritance_chain(class)?
+            .iter()
+            .any(|name| name == ancestor))
     }
 
     pub fn blob_name(&self, class: &str) -> String {

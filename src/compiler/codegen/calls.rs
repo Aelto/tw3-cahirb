@@ -1,9 +1,46 @@
 use super::super::ast::{Expr, ExprKind, FunctionDecl};
+use super::super::error::Diagnostic;
 use super::super::symbols::{FunctionInfo, ParamInfo, Type};
 use super::builder::Slot;
 use super::expressions::{array_element, map_entry};
 use super::{Callee, FunctionCompiler, Receiver, Resolved, R, Wrap};
 use crate::parser::ast::{FunctionRef, Op};
+
+/// Validate positional arguments for both ordinary calls and constructors.
+/// `required` has one entry per parameter/field. Optional ordinary parameters
+/// may be omitted (represented by `None`), but required slots may not be.
+pub(super) fn validate_arguments(
+    args: &[Option<Expr>],
+    required: &[bool],
+    exact: bool,
+    context: &str,
+) -> R<()> {
+    if args.len() > required.len() {
+        return Err(Diagnostic::new(format!(
+            "{context}: too many arguments ({} for {})",
+            args.len(),
+            required.len()
+        )));
+    }
+    if exact && args.len() != required.len() {
+        return Err(Diagnostic::new(format!(
+            "{context}: expected {} arguments, got {}",
+            required.len(),
+            args.len()
+        )));
+    }
+
+    for (index, is_required) in required.iter().enumerate() {
+        if *is_required && args.get(index).and_then(Option::as_ref).is_none() {
+            return Err(Diagnostic::new(format!(
+                "{context}: missing required argument {}",
+                index + 1
+            )));
+        }
+    }
+
+    Ok(())
+}
 
 impl<'a> FunctionCompiler<'a> {
     pub(super) fn resolve_call<'e>(&self, callee: &'e Expr) -> R<Callee<'e>> {
@@ -18,7 +55,7 @@ impl<'a> FunctionCompiler<'a> {
                 }
 
                 if let Some(class) = &self.this_class {
-                    if let Some(method) = self.symbols.find_method(class, name) {
+                    if let Some(method) = self.symbols.find_method(class, name)? {
                         return Ok(Callee::Method(method, Receiver::ImplicitThis));
                     }
                 }
@@ -29,7 +66,7 @@ impl<'a> FunctionCompiler<'a> {
 
                 match self.symbols.classes.get(name) {
                     Some(class) if class.is_struct => Ok(Callee::Constructor(name.clone())),
-                    _ => Err(format!("unknown function '{name}'")),
+                    _ => Err(format!("unknown function '{name}'").into()),
                 }
             }
             ExprKind::Member(object, name) => {
@@ -37,7 +74,7 @@ impl<'a> FunctionCompiler<'a> {
                     let parent = self.parent_class()?;
                     let method = self
                         .symbols
-                        .find_method(&parent, name)
+                        .find_method(&parent, name)?
                         .ok_or_else(|| format!("unknown method super.{name}"))?;
                     return Ok(Callee::Method(method, Receiver::Super));
                 }
@@ -48,25 +85,25 @@ impl<'a> FunctionCompiler<'a> {
                     Type::Class(class) => {
                         let method = self
                             .symbols
-                            .find_method(&class, name)
+                            .find_method(&class, name)?
                             .ok_or_else(|| format!("unknown method {class}.{name}"))?;
                         Ok(Callee::Method(method, Receiver::Object(object)))
                     }
-                    other => Err(format!("method call {name} on {other:?}")),
+                    other => Err(format!("method call {name} on {other:?}").into()),
                 }
             }
-            _ => Err("unsupported call target".to_owned()),
+            _ => Err("unsupported call target".into()),
         }
     }
 
-    pub(super) fn args(&mut self, params: &[ParamInfo], args: &[Option<Expr>]) -> R<()> {
-        if args.len() > params.len() {
-            return Err(format!(
-                "too many arguments ({} for {})",
-                args.len(),
-                params.len()
-            ));
-        }
+    pub(super) fn args(
+        &mut self,
+        params: &[ParamInfo],
+        args: &[Option<Expr>],
+        context: &str,
+    ) -> R<()> {
+        let required = params.iter().map(|param| !param.is_optional).collect::<Vec<_>>();
+        validate_arguments(args, &required, false, context)?;
 
         for (index, param) in params.iter().enumerate() {
             match args.get(index).and_then(Option::as_ref) {
@@ -100,7 +137,7 @@ impl<'a> FunctionCompiler<'a> {
                     }),
                 };
                 self.jump_to(at, Slot::First, end);
-                self.args(&info.params, args)?;
+                self.args(&info.params, args, &info.name)?;
                 self.emit(Op::ParamEnd);
                 self.place(end);
             }
@@ -116,7 +153,7 @@ impl<'a> FunctionCompiler<'a> {
                     function,
                 });
                 self.jump_to(at, Slot::First, end);
-                self.args(&info.params, args)?;
+                self.args(&info.params, args, &info.name)?;
                 self.emit(Op::ParamEnd);
                 self.place(end);
             }
@@ -184,12 +221,11 @@ impl<'a> FunctionCompiler<'a> {
                     "Erase" => (Op::ArrayErase { type_ref }, vec![Type::Int]),
                     "EraseFast" => (Op::ArrayEraseFast { type_ref }, vec![Type::Int]),
                     "Last" => (Op::ArrayLast { type_ref }, vec![]),
-                    other => return Err(format!("unknown array method {other}")),
+                    other => return Err(format!("unknown array method {other}").into()),
                 };
 
-                if args.len() != params.len() {
-                    return Err(format!("array {method}: wrong argument count"));
-                }
+                let required = vec![true; params.len()];
+                validate_arguments(args, &required, true, &format!("array {method}"))?;
 
                 self.emit(op);
                 self.expr(array)?;
@@ -209,12 +245,11 @@ impl<'a> FunctionCompiler<'a> {
                     "Erase" => (Op::MapErase { type_ref }, vec![key]),
                     "TryGet" => (Op::MapTryGet { type_ref }, vec![key, value]),
                     "Key" => (Op::MapKey { type_ref }, vec![Type::Int]),
-                    other => return Err(format!("unknown map method {other}")),
+                    other => return Err(format!("unknown map method {other}").into()),
                 };
 
-                if args.len() != params.len() {
-                    return Err(format!("map {method}: wrong argument count"));
-                }
+                let required = vec![true; params.len()];
+                validate_arguments(args, &required, true, &format!("map {method}"))?;
 
                 self.emit(op);
                 self.expr(map)?;
@@ -233,9 +268,17 @@ impl<'a> FunctionCompiler<'a> {
                         .map(|f| class.fields[f].ty.clone())
                         .collect()
                 };
+                let required = vec![true; fields.len()];
+                validate_arguments(args, &required, true, &format!("constructor {name}"))?;
+                let num_params = u8::try_from(fields.len()).map_err(|_| {
+                    Diagnostic::new(format!(
+                        "constructor {name}: too many fields ({})",
+                        fields.len()
+                    ))
+                })?;
                 let type_ref = self.tables.import_type(&struct_type, self.symbols);
                 self.emit(Op::Constructor {
-                    num_params: args.len() as u8,
+                    num_params,
                     type_ref,
                 });
                 for (arg, ty) in args.iter().zip(&fields) {
@@ -304,7 +347,7 @@ impl<'a> FunctionCompiler<'a> {
         };
 
         self.jump_to(at, Slot::First, end);
-        self.args(&info.params, args)?;
+        self.args(&info.params, args, &info.name)?;
         self.emit(Op::ParamEnd);
         self.place(end);
         Ok(())

@@ -1,4 +1,5 @@
 use super::super::ast::{Expr, Stmt, StmtKind, SwitchItem};
+use super::super::error::Diagnostic;
 use super::super::symbols::Type;
 use super::builder::Slot;
 use super::{FunctionCompiler, LoopLabels, R};
@@ -10,18 +11,19 @@ impl<'a> FunctionCompiler<'a> {
 
         match &statement.kind {
             StmtKind::Var(decl) => {
+                let bindings = self.prepare_locals(decl, line)?;
                 if let Some(init) = &decl.initializer {
-                    for name in &decl.names {
-                        let ty = self.locals[name].clone();
+                    for binding in &bindings {
                         self.breakpoint(line);
                         self.emit(Op::Assign);
-                        let name = self.tables.name(name);
+                        let name = self.tables.name(&binding.emitted_name);
                         self.emit(Op::LocalVar {
                             name: VariableRef(name),
                         });
-                        self.expr_as(init, &ty)?;
+                        self.expr_as(init, &binding.ty)?;
                     }
                 }
+                self.install_locals(&bindings);
             }
             StmtKind::Expr(expr) => {
                 self.breakpoint(line);
@@ -33,7 +35,7 @@ impl<'a> FunctionCompiler<'a> {
                 let at = self.emit(Op::JumpIfFalse { skip_offset: 0 });
                 self.jump_to(at, Slot::First, else_label);
                 self.expr_as(cond, &Type::Bool)?;
-                self.statement(then)?;
+                self.scoped_statement(then)?;
 
                 match otherwise {
                     Some(otherwise) => {
@@ -41,7 +43,7 @@ impl<'a> FunctionCompiler<'a> {
                         let at = self.emit(Op::Jump { skip_offset: 0 });
                         self.jump_to(at, Slot::First, end);
                         self.place(else_label);
-                        self.statement(otherwise)?;
+                        self.scoped_statement(otherwise)?;
                         self.place(end);
                     }
                     None => self.place(else_label),
@@ -126,6 +128,22 @@ impl<'a> FunctionCompiler<'a> {
                 self.jump_to(at, Slot::First, target);
             }
             StmtKind::Return(value) => {
+                match value {
+                    None if self.return_type != Type::Void => {
+                        return Err(Diagnostic::at_line(
+                            line,
+                            "bare return in non-void function",
+                        ));
+                    }
+                    Some(_) if self.return_type == Type::Void => {
+                        return Err(Diagnostic::at_line(
+                            line,
+                            "value return in void function",
+                        ));
+                    }
+                    _ => {}
+                }
+
                 self.emit(Op::Return);
                 match value {
                     Some(value) => {
@@ -149,9 +167,12 @@ impl<'a> FunctionCompiler<'a> {
                 self.expr(value)?;
             }
             StmtKind::Block(statements) => {
-                for statement in statements {
-                    self.statement(statement)?;
-                }
+                self.with_scope(|compiler| {
+                    for statement in statements {
+                        compiler.statement(statement)?;
+                    }
+                    Ok(())
+                })?;
             }
             StmtKind::Empty => {}
         }
@@ -164,7 +185,7 @@ impl<'a> FunctionCompiler<'a> {
             break_label: end,
             continue_label: next,
         });
-        let result = self.statement(body);
+        let result = self.scoped_statement(body);
         self.loops.pop();
         result
     }
@@ -190,42 +211,49 @@ impl<'a> FunctionCompiler<'a> {
             continue_label: None,
         });
 
-        for item in items {
-            match item {
-                SwitchItem::Case(value) => {
-                    let label = self.label();
-                    self.place(label);
-                    let at = self.emit(Op::SwitchLabel {
-                        next_label_offset: 0,
-                        expr_skip_offset: 0,
-                    });
+        let result = self.with_scope(|compiler| {
+            for item in items {
+                match item {
+                    SwitchItem::Case(value) => {
+                        let label = compiler.label();
+                        compiler.place(label);
+                        let at = compiler.emit(Op::SwitchLabel {
+                            next_label_offset: 0,
+                            expr_skip_offset: 0,
+                        });
 
-                    match in_group {
-                        true => {
-                            let group = groups.last_mut().unwrap();
-                            let (_, previous) = *group.last().unwrap();
-                            self.jump_to(at, Slot::First, previous);
-                            groups.last_mut().unwrap().push((at, label));
+                        match in_group {
+                            true => {
+                                let group = groups.last_mut().unwrap();
+                                let (_, previous) = *group.last().unwrap();
+                                compiler.jump_to(at, Slot::First, previous);
+                                groups.last_mut().unwrap().push((at, label));
+                            }
+                            false => groups.push(vec![(at, label)]),
                         }
-                        false => groups.push(vec![(at, label)]),
-                    }
-                    in_group = true;
+                        in_group = true;
 
-                    self.case_value(at, value, &ty)?;
-                }
-                SwitchItem::Default => {
-                    in_group = false;
-                    self.place(default_label);
-                    self.emit(Op::SwitchDefault);
-                }
-                SwitchItem::Stmt(statement) => {
-                    in_group = false;
-                    self.statement(statement)?;
+                        compiler.with_enclosing_scope(|compiler| {
+                            compiler.case_value(at, value, &ty)
+                        })?;
+                    }
+                    SwitchItem::Default => {
+                        in_group = false;
+                        compiler.place(default_label);
+                        compiler.emit(Op::SwitchDefault);
+                    }
+                    SwitchItem::Stmt(statement) => {
+                        in_group = false;
+                        // Case statements share the switch's lexical scope;
+                        // an explicit braced statement creates a nested one.
+                        compiler.statement(statement)?;
+                    }
                 }
             }
-        }
-
+            Ok(())
+        });
         self.loops.pop();
+        result?;
         self.place(end);
 
         let fallback = if has_default { default_label } else { end };
