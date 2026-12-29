@@ -3,7 +3,7 @@ use super::super::error::Diagnostic;
 use super::super::symbols::{FunctionInfo, ParamInfo, Type};
 use super::builder::Slot;
 use super::expressions::{array_element, map_entry};
-use super::{Callee, FunctionCompiler, Receiver, Resolved, R, Wrap};
+use super::{Callee, FunctionCompiler, R, Receiver, Resolved, Wrap};
 use crate::parser::ast::{FunctionRef, Op};
 
 /// Validate positional arguments for both ordinary calls and constructors.
@@ -102,7 +102,10 @@ impl<'a> FunctionCompiler<'a> {
         args: &[Option<Expr>],
         context: &str,
     ) -> R<()> {
-        let required = params.iter().map(|param| !param.is_optional).collect::<Vec<_>>();
+        let required = params
+            .iter()
+            .map(|param| !param.is_optional)
+            .collect::<Vec<_>>();
         validate_arguments(args, &required, false, context)?;
 
         for (index, param) in params.iter().enumerate() {
@@ -145,7 +148,11 @@ impl<'a> FunctionCompiler<'a> {
                 let end = self.label();
                 let function = match self.is_global && info.name == self.function_name {
                     true => FunctionRef::CurrentFunction,
-                    false => FunctionRef::Import(self.tables.import_function(&info.name, None, self.symbols)),
+                    false => FunctionRef::Import(self.tables.import_function(
+                        &info.name,
+                        None,
+                        self.symbols,
+                    )),
                 };
                 let at = self.emit(Op::FinalFunc {
                     skip_offset: 0,
@@ -268,12 +275,18 @@ impl<'a> FunctionCompiler<'a> {
                         .map(|f| class.fields[f].ty.clone())
                         .collect()
                 };
-                let required = vec![true; fields.len()];
-                validate_arguments(args, &required, true, &format!("constructor {name}"))?;
-                let num_params = u8::try_from(fields.len()).map_err(|_| {
+                // Struct constructors may omit trailing fields; the VM leaves
+                // those fields at their defaults. Only positions explicitly
+                // present in the argument list are required.
+                let required = (0..fields.len())
+                    .map(|index| index < args.len())
+                    .collect::<Vec<_>>();
+
+                validate_arguments(args, &required, false, &format!("constructor {name}"))?;
+                let num_params = u8::try_from(args.len()).map_err(|_| {
                     Diagnostic::new(format!(
-                        "constructor {name}: too many fields ({})",
-                        fields.len()
+                        "constructor {name}: too many arguments ({})",
+                        args.len()
                     ))
                 })?;
                 let type_ref = self.tables.import_type(&struct_type, self.symbols);
@@ -314,7 +327,13 @@ impl<'a> FunctionCompiler<'a> {
         Ok(())
     }
 
-    pub(super) fn invoke(&mut self, info: &FunctionInfo, args: &[Option<Expr>], line: u32, is_super: bool) -> R<()> {
+    pub(super) fn invoke(
+        &mut self,
+        info: &FunctionInfo,
+        args: &[Option<Expr>],
+        line: u32,
+        is_super: bool,
+    ) -> R<()> {
         let end = self.label();
 
         let at = if info.specifiers.is_entry && !is_super {
@@ -325,8 +344,11 @@ impl<'a> FunctionCompiler<'a> {
             })
         } else if is_super || info.is_final_call() {
             let owner = info.owner.as_deref().ok_or("method without owner")?;
-            let function =
-                FunctionRef::Import(self.tables.import_function(&info.name, Some(owner), self.symbols));
+            let function = FunctionRef::Import(self.tables.import_function(
+                &info.name,
+                Some(owner),
+                self.symbols,
+            ));
             self.emit(Op::FinalFunc {
                 skip_offset: 0,
                 source_line: line as u16,

@@ -809,7 +809,7 @@ fn normal_calls_validate_required_optional_and_extra_arguments() {
 }
 
 #[test]
-fn constructors_require_exact_field_arguments() {
+fn constructors_allow_omitted_trailing_field_arguments() {
     let compile = |call: &str| {
         compile_named_function_result(
             &format!(
@@ -823,7 +823,7 @@ fn constructors_require_exact_field_arguments() {
     };
 
     let (compiled, _) =
-        compile("Pair(1, \"x\")").expect("exact constructor arguments should compile");
+        compile("Pair(1, \"x\")").expect("full constructor arguments should compile");
     assert!(
         compiled
             .instructions
@@ -831,14 +831,25 @@ fn constructors_require_exact_field_arguments() {
             .any(|instruction| { matches!(instruction.op, Op::Constructor { num_params: 2, .. }) })
     );
 
-    let missing = compile("Pair(1)")
-        .err()
-        .expect("missing constructor field should fail");
-    assert!(missing.to_string().contains("expected 2 arguments, got 1"));
+    let (compiled, _) = compile("Pair(1)").expect("partial constructor arguments should compile");
+    assert!(
+        compiled
+            .instructions
+            .iter()
+            .any(|instruction| { matches!(instruction.op, Op::Constructor { num_params: 1, .. }) })
+    );
+
+    let (compiled, _) = compile("Pair()").expect("empty constructor arguments should compile");
+    assert!(
+        compiled
+            .instructions
+            .iter()
+            .any(|instruction| { matches!(instruction.op, Op::Constructor { num_params: 0, .. }) })
+    );
 
     let omitted = compile("Pair(1,)")
         .err()
-        .expect("omitted constructor field should fail");
+        .expect("an explicitly omitted constructor field should fail");
     assert!(omitted.to_string().contains("missing required argument"));
 
     let extra = compile("Pair(1, \"x\", true)")
@@ -1043,7 +1054,7 @@ fn constructor_parameter_count_cannot_wrap_u8() {
     let error = compile_named_function_result(&source, "caller")
         .err()
         .expect("256 constructor fields should not wrap num_params");
-    assert!(error.to_string().contains("too many fields (256)"));
+    assert!(error.to_string().contains("too many arguments (256)"));
 }
 
 #[test]
