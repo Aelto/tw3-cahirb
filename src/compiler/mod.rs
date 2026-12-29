@@ -12,6 +12,7 @@ mod script_iterator;
 use script_iterator::ScriptIterator;
 
 pub mod ast;
+pub(crate) mod prelude;
 
 #[cfg(test)]
 mod tests;
