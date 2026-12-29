@@ -28,6 +28,27 @@ macro_rules! instruction_set {
                 }
             }
 
+            pub fn operand_layout(&self, field_name: &str) -> Option<OperandLayout> {
+                let fields: Vec<(&str, usize)> = match self {
+                    $( Self::$name $({ $($field),+ })? => vec![
+                        $($( (stringify!($field), Operand::runtime_size($field)) ),+)?
+                    ] ),+
+                };
+                let mut offset = 1;
+                for (name, size) in fields {
+                    if name == field_name {
+                        return Some(OperandLayout { offset, size });
+                    }
+                    offset += size;
+                }
+                None
+            }
+
+            pub fn operand_field_end(&self, field_name: &str) -> Option<usize> {
+                self.operand_layout(field_name)
+                    .map(|layout| layout.offset + layout.size)
+            }
+
             pub fn operands(&self) -> Vec<(&'static str, OperandValue)> {
                 match self {
                     $( Self::$name $({ $($field),+ })? => vec![

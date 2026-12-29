@@ -7,6 +7,12 @@ pub trait Operand: Sized {
     fn to_operand_value(&self) -> OperandValue;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OperandLayout {
+    pub offset: usize,
+    pub size: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct VariableRef(pub CName);
 
