@@ -1,5 +1,6 @@
 use super::plans::{ClassPlan, FunctionPlan};
 use super::super::ast::*;
+use super::super::error::Diagnostic;
 use super::super::symbols::Type;
 use super::super::type_names::definition_type_name;
 use super::{Assembler, R};
@@ -119,7 +120,11 @@ impl Assembler<'_> {
             for field_name in &field.names {
                 properties.push(
                     self.class_property(field, field_name, "")
-                        .map_err(|e| format!("{}: {e}", decl.name))?,
+                        .map_err(|error| {
+                            let mut error = error;
+                            error.message = format!("{}: {}", decl.name, error.message);
+                            error
+                        })?,
                 );
             }
         }
@@ -134,9 +139,11 @@ impl Assembler<'_> {
             flags: decl.is_abstract as u32 | if decl.is_statemachine { 0x400 } else { 0 },
             properties,
             functions,
-            default_values: self
-                .default_values(decl)
-                .map_err(|e| format!("{}: {e}", decl.name))?,
+            default_values: self.default_values(decl).map_err(|error| {
+                let mut error = error;
+                error.message = format!("{}: {}", decl.name, error.message);
+                error
+            })?,
         })
     }
 
@@ -145,10 +152,16 @@ impl Assembler<'_> {
             .into_iter()
             .filter_map(|plan| {
                 let label = plan.label.clone();
+                let line = plan.decl.line;
+                let source_path = plan.source_path;
                 match self.function_definition(plan) {
                     Ok(definition) => definition,
-                    Err(e) => {
-                        self.errors.push(format!("{label}: {e}"));
+                    Err(error) => {
+                        let mut error = error
+                            .with_path_if_missing(source_path.to_path_buf())
+                            .with_line_if_missing(line);
+                        error.message = format!("{label}: {}", error.message);
+                        self.errors.push(error);
                         None
                     }
                 }
@@ -209,6 +222,10 @@ fn default_text(expr: &Expr) -> R<String> {
         ExprKind::Ident(name) => name.clone(),
         ExprKind::Unary("-", inner) => format!("-{}", default_text(inner)?),
         ExprKind::Null => "NULL".to_owned(),
-        other => return Err(format!("unsupported default value {other:?}")),
+        other => {
+            return Err(Diagnostic::new(format!(
+                "unsupported default value {other:?}"
+            )));
+        }
     })
 }

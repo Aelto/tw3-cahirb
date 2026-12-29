@@ -1,3 +1,6 @@
+pub mod error;
+pub mod source;
+
 mod assemble;
 mod codegen;
 mod lexer;
@@ -10,7 +13,7 @@ mod type_names;
 mod parser;
 
 mod script_iterator;
-use script_iterator::ScriptIterator;
+pub use script_iterator::ScriptIterator;
 
 pub mod ast;
 pub(crate) mod prelude;
@@ -18,10 +21,10 @@ pub(crate) mod prelude;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    fs::ReadDir,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
+
+pub use error::{CompileError, CompileResult, Diagnostic};
+pub use source::{ParsedScripts, SourceFile, SourceSet};
 
 #[derive(Debug)]
 pub struct CompileInput<'a> {
@@ -30,15 +33,12 @@ pub struct CompileInput<'a> {
     pub script_roots: &'a [PathBuf],
 }
 
-pub struct SourceFile {
-    pub path: PathBuf,
-    pub items: Vec<ast::Item>,
-}
-
-pub fn compile(input: &CompileInput) -> Result<crate::parser::RsBlob, String> {
+pub fn compile(input: &CompileInput) -> CompileResult<crate::parser::RsBlob> {
     check_not_found_directories(input)?;
 
-    let (mod_files, vanilla_files) = script_parsing::parse_scripts(input)?;
+    let scripts = script_parsing::parse_scripts(input)?;
+    let mod_files = scripts.mod_files;
+    let vanilla_files = scripts.vanilla_files;
     let rtti = rtti::load(input.rtti_dump)?;
 
     let mut symbols = symbols::Symbols::default();
@@ -58,17 +58,39 @@ pub fn compile(input: &CompileInput) -> Result<crate::parser::RsBlob, String> {
     assemble::assemble(&symbols, &mod_files)
 }
 
-fn check_not_found_directories(input: &CompileInput<'_>) -> Result<(), String> {
-    let missing: Vec<String> = input
-        .script_roots
-        .iter()
-        .chain(input.vanilla_roots)
-        .filter(|root| !root.is_dir())
-        .map(|root| root.display().to_string())
-        .collect();
+fn check_not_found_directories(input: &CompileInput<'_>) -> CompileResult<()> {
+    let mut missing = Vec::new();
+    for root in input.script_roots.iter().chain(input.vanilla_roots) {
+        match std::fs::metadata(root) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => missing.push(root.clone()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(root.clone());
+            }
+            Err(error) => {
+                return Err(Diagnostic::in_file(
+                    root.clone(),
+                    format!("failed to inspect directory: {error}"),
+                ));
+            }
+        }
+    }
 
     if !missing.is_empty() {
-        return Err(format!("directories not found: {}", missing.join(", ")));
+        let message = format!(
+            "directories not found: {}",
+            missing
+                .iter()
+                .map(|root| root.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let error = Diagnostic::new(message);
+        return Err(if missing.len() == 1 {
+            error.with_path(missing[0].clone())
+        } else {
+            error
+        });
     }
 
     Ok(())

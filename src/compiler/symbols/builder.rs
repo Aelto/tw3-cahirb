@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::super::ast::*;
+use super::super::error::{CompileResult, Diagnostic};
 use super::super::rtti::Rtti;
 use super::super::SourceFile;
 use super::model::*;
@@ -83,58 +84,73 @@ impl Symbols {
         }
     }
 
-    pub fn add_members(&mut self, files: &[SourceFile]) -> Result<(), String> {
+    pub fn add_members(&mut self, files: &[SourceFile]) -> CompileResult<()> {
         for file in files {
-            for item in &file.items {
-                match item {
-                    Item::Class(decl) => {
-                        let key = class_key(decl);
-                        for field in &decl.fields {
-                            let ty = self.resolve(&field.ty)?;
-                            for name in &field.names {
-                                self.add_field(&key, name, ty.clone(), field.specifiers.is_const);
-                            }
-                        }
-                        for method in &decl.methods {
-                            let info = self.function_info(method, Some(key.clone()))?;
-                            let class = self.classes.get_mut(&key).unwrap();
-                            class.methods.entry(method.name.clone()).or_insert(Rc::new(info));
-                        }
-                    }
-                    Item::Function(decl) => {
-                        let target = decl.annotation.as_ref().and_then(|a| a.class.clone());
-                        let kind = decl.annotation.as_ref().map(|a| a.kind);
+            self.add_members_in_file(file)
+                .map_err(|error| error.with_path_if_missing(file.path.clone()))?;
+        }
+        Ok(())
+    }
 
-                        match (kind, target) {
-                            (Some(AnnotationKind::AddMethod), Some(class)) => {
-                                let info = self.function_info(decl, Some(class.clone()))?;
-                                self.classes
-                                    .get_mut(&class)
-                                    .ok_or_else(|| format!("@addMethod: unknown class {class}"))?
-                                    .methods
-                                    .insert(decl.name.clone(), Rc::new(info));
-                            }
-                            (None, _) => {
-                                let info = self.function_info(decl, None)?;
-                                self.functions
-                                    .entry(decl.name.clone())
-                                    .or_insert(Rc::new(info));
-                            }
-                            _ => {}
-                        }
-                    }
-                    Item::Field(field) => {
-                        let Some(class) = field.annotation.as_ref().and_then(|a| a.class.clone())
-                        else {
-                            continue;
-                        };
+    fn add_members_in_file(&mut self, file: &SourceFile) -> CompileResult<()> {
+        for item in &file.items {
+            match item {
+                Item::Class(decl) => {
+                    let key = class_key(decl);
+                    for field in &decl.fields {
                         let ty = self.resolve(&field.ty)?;
                         for name in &field.names {
-                            self.add_field(&class, name, ty.clone(), field.specifiers.is_const);
+                            self.add_field(&key, name, ty.clone(), field.specifiers.is_const);
                         }
                     }
-                    Item::Enum(_) => {}
+                    for method in &decl.methods {
+                        let info = self
+                            .function_info(method, Some(key.clone()))
+                            .map_err(|error| Diagnostic::new(error).with_line(method.line))?;
+                        let class = self.classes.get_mut(&key).unwrap();
+                        class.methods.entry(method.name.clone()).or_insert(Rc::new(info));
+                    }
                 }
+                Item::Function(decl) => {
+                    let target = decl.annotation.as_ref().and_then(|a| a.class.clone());
+                    let kind = decl.annotation.as_ref().map(|a| a.kind);
+
+                    match (kind, target) {
+                        (Some(AnnotationKind::AddMethod), Some(class)) => {
+                            let info = self
+                                .function_info(decl, Some(class.clone()))
+                                .map_err(|error| Diagnostic::new(error).with_line(decl.line))?;
+                            self.classes
+                                .get_mut(&class)
+                                .ok_or_else(|| {
+                                    Diagnostic::new(format!("@addMethod: unknown class {class}"))
+                                        .with_line(decl.line)
+                                })?
+                                .methods
+                                .insert(decl.name.clone(), Rc::new(info));
+                        }
+                        (None, _) => {
+                            let info = self
+                                .function_info(decl, None)
+                                .map_err(|error| Diagnostic::new(error).with_line(decl.line))?;
+                            self.functions
+                                .entry(decl.name.clone())
+                                .or_insert(Rc::new(info));
+                        }
+                        _ => {}
+                    }
+                }
+                Item::Field(field) => {
+                    let Some(class) = field.annotation.as_ref().and_then(|a| a.class.clone())
+                    else {
+                        continue;
+                    };
+                    let ty = self.resolve(&field.ty)?;
+                    for name in &field.names {
+                        self.add_field(&class, name, ty.clone(), field.specifiers.is_const);
+                    }
+                }
+                Item::Enum(_) => {}
             }
         }
 

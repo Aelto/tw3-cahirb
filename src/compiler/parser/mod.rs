@@ -2,6 +2,7 @@ mod declarations;
 mod statements;
 mod expressions;
 
+use super::error::{CompileError, CompileResult};
 use super::prelude::*;
 use super::lexer::{Tok, Token, tokenize};
 
@@ -11,7 +12,7 @@ pub struct Parser {
     skip_bodies: bool,
 }
 
-type PResult<T> = Result<T, String>;
+type PResult<T> = CompileResult<T>;
 
 pub fn parse_source(source: &str, skip_bodies: bool) -> PResult<Vec<Item>> {
     let tokens = tokenize(source)?;
@@ -51,7 +52,10 @@ impl Parser {
 
     fn error<T>(&self, message: &str) -> PResult<T> {
         let token = &self.tokens[self.pos];
-        Err(format!("line {}: {message}, found '{}'", token.line, token.text))
+        Err(CompileError::at_line(
+            token.line,
+            format!("{message}, found '{}'", token.text),
+        ))
     }
 
     fn is_punct(&self, punct: &str) -> bool {
