@@ -11,54 +11,52 @@ mod parser;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
-    if let [command, path] = args.as_slice()
-        && command == "roundtrip"
-    {
-        roundtrip(path);
-        return;
+    match args.as_slice() {
+        [command, path] if command == "roundtrip" => {
+            roundtrip(path);
+            return;
+        }
+        [command, output, vanilla, rtti_dump, roots @ ..] if command == "compile" => {
+            compile(output, vanilla, rtti_dump, roots);
+            return;
+        }
+        _ => {
+            let blob = {
+                let mut blob = parser::RsBlob::from_file("precompiled.rsblob");
+                parser::TableManager::init(&mut blob);
+
+                blob
+            };
+
+            // let functions_to_decompile = vec![
+            //     blob.classes.first().and_then(|c| {
+            //         c.functions
+            //             .iter()
+            //             .find(|f| f.name.try_resolve().unwrap_or(&String::new()) == "handleCurrentChoices")
+            //     }),
+            //     blob.classes.last().and_then(|c| c.functions.last()),
+            // ];
+
+            // for function in functions_to_decompile {
+            //     if let Some(function) = function {
+            //         println!("Decompiling {}", function.name);
+
+            //         let parsed = function.parse_bytecode();
+
+            //         let iter = decompiler::InstructionsIter::new(&parsed.instructions);
+
+            //         let (_, result) = iter.ok(decompiler::ast::FunctionDeclaration::decompile(
+            //             iter.clone(),
+            //         ));
+
+            //         dbg!(result);
+            //     }
+            // }
+
+            // decompile_bytecode(blob);
+            parse_and_emit_instructions(blob);
+        }
     }
-
-    if let [command, output, vanilla, rtti_dump, roots @ ..] = args.as_slice()
-        && command == "compile"
-    {
-        compile(output, vanilla, rtti_dump, roots);
-        return;
-    }
-
-    let blob = {
-        let mut blob = parser::RsBlob::from_file("precompiled.rsblob");
-        parser::TableManager::init(&mut blob);
-
-        blob
-    };
-
-    // let functions_to_decompile = vec![
-    //     blob.classes.first().and_then(|c| {
-    //         c.functions
-    //             .iter()
-    //             .find(|f| f.name.try_resolve().unwrap_or(&String::new()) == "handleCurrentChoices")
-    //     }),
-    //     blob.classes.last().and_then(|c| c.functions.last()),
-    // ];
-
-    // for function in functions_to_decompile {
-    //     if let Some(function) = function {
-    //         println!("Decompiling {}", function.name);
-
-    //         let parsed = function.parse_bytecode();
-
-    //         let iter = decompiler::InstructionsIter::new(&parsed.instructions);
-
-    //         let (_, result) = iter.ok(decompiler::ast::FunctionDeclaration::decompile(
-    //             iter.clone(),
-    //         ));
-
-    //         dbg!(result);
-    //     }
-    // }
-
-    // decompile_bytecode(blob);
-    parse_and_emit_instructions(blob);
 }
 
 fn compile(output: &str, vanilla: &str, rtti_dump: &str, roots: &[String]) {
