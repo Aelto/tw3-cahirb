@@ -13,6 +13,9 @@ use script_iterator::ScriptIterator;
 
 pub mod ast;
 
+#[cfg(test)]
+mod tests;
+
 use std::{
     fs::ReadDir,
     path::{Path, PathBuf},
