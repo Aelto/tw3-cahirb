@@ -101,7 +101,7 @@ pub struct CompiledBody {
 
 pub struct FunctionCompiler<'a> {
     symbols: &'a Symbols,
-    tables: &'a mut Tables,
+    tables: &'a mut BlobTables,
     this_class: Option<String>,
     function_name: String,
     is_global: bool,
@@ -117,7 +117,7 @@ pub struct FunctionCompiler<'a> {
 
 pub fn compile_body(
     symbols: &Symbols,
-    tables: &mut Tables,
+    tables: &mut BlobTables,
     decl: &FunctionDecl,
     this_class: Option<String>,
     wrap: Wrap,
@@ -845,7 +845,7 @@ impl<'a> FunctionCompiler<'a> {
             return Ok(Vec::new());
         }
 
-        let enum_ref = |tables: &mut Tables, symbols: &Symbols, name: &str| -> ImportTypeRef {
+        let enum_ref = |tables: &mut BlobTables, symbols: &Symbols, name: &str| -> ImportTypeRef {
             tables.import_type(&Type::Enum(name.to_owned()), symbols)
         };
 

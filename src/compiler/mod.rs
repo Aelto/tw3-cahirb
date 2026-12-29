@@ -5,6 +5,7 @@ mod rtti;
 mod script_parsing;
 mod symbols;
 mod tables;
+mod type_names;
 
 mod parser;
 

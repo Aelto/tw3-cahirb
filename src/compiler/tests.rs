@@ -7,7 +7,7 @@ use super::{
     codegen::{compile_body, Wrap},
     parser::parse_source,
     symbols::{Symbols, Type},
-    tables::Tables,
+    tables::BlobTables,
     SourceFile,
 };
 use crate::parser::ast::Op;
@@ -113,7 +113,7 @@ fn resolves_nested_array_and_map_types() {
 #[test]
 fn compiles_a_return_and_finalizes_instruction_offsets() {
     let decl = function_with_body(vec![statement(StmtKind::Return(Some(int_expr(1))))]);
-    let mut tables = Tables::default();
+    let mut tables = BlobTables::default();
     let compiled = compile_body(
         &Symbols::default(),
         &mut tables,
@@ -145,7 +145,7 @@ fn finalizes_conditional_fixups() {
         Box::new(then_branch),
         None,
     ))]);
-    let mut tables = Tables::default();
+    let mut tables = BlobTables::default();
     let compiled = compile_body(
         &Symbols::default(),
         &mut tables,

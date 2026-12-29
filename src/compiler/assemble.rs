@@ -4,7 +4,8 @@ use super::SourceFile;
 use super::ast::*;
 use super::codegen::{CompiledBody, Wrap, compile_body};
 use super::symbols::{Symbols, Type, class_key};
-use super::tables::{Tables, definition_type_name};
+use super::tables::BlobTables;
+use super::type_names::definition_type_name;
 use crate::parser::RsBlob;
 use crate::parser::WithWriting;
 use crate::parser::ast::{
@@ -18,7 +19,7 @@ const IMPLICIT_ENUM_VALUE: i32 = 0x7FFF_FFFF;
 
 struct Assembler<'a> {
     symbols: &'a Symbols,
-    tables: Tables,
+    tables: BlobTables,
     errors: Vec<String>,
 }
 
@@ -54,7 +55,7 @@ struct FreeFunctionPlans<'d> {
 pub fn assemble(symbols: &Symbols, mod_files: &[SourceFile]) -> R<RsBlob> {
     let mut assembler = Assembler {
         symbols,
-        tables: Tables::default(),
+        tables: BlobTables::default(),
         errors: Vec::new(),
     };
 

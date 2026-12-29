@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 
-use super::symbols::{Symbols, Type, map_type_name};
+use super::symbols::{Symbols, Type};
+use super::type_names::import_element_name;
 use crate::parser::ast::{CName, ImportFunction, ImportFunctionRef, ImportType, ImportTypeRef};
 
 const NO_IMPORT_TYPE: u32 = u32::MAX;
 
 #[derive(Default)]
-pub struct Tables {
+pub struct BlobTables {
     pub strings: Vec<String>,
     string_index: HashMap<String, u32>,
     pub import_types: Vec<ImportType>,
@@ -27,7 +28,7 @@ pub enum TypeKind {
     Map = 12,
 }
 
-impl Tables {
+impl BlobTables {
     pub fn name(&mut self, value: &str) -> CName {
         if let Some(index) = self.string_index.get(value) {
             return CName::new(*index);
@@ -98,33 +99,5 @@ impl Tables {
         });
         self.function_index.insert(key, index);
         ImportFunctionRef { table_index: index }
-    }
-}
-
-fn import_element_name(ty: &Type, symbols: &Symbols) -> String {
-    match ty {
-        Type::Class(class) => format!("handle:{}", symbols.blob_name(class)),
-        Type::Array { element, layout } => {
-            layout.type_name(&import_element_name(element, symbols))
-        }
-        Type::Map { key, value } => map_type_name(
-            &import_element_name(key, symbols),
-            &import_element_name(value, symbols),
-        ),
-        other => other.rtti_name(),
-    }
-}
-
-pub fn definition_type_name(ty: &Type, symbols: &Symbols) -> String {
-    match ty {
-        Type::Class(class) | Type::Struct(class) => symbols.blob_name(class),
-        Type::Array { element, layout } => {
-            layout.type_name(&definition_type_name(element, symbols))
-        }
-        Type::Map { key, value } => map_type_name(
-            &definition_type_name(key, symbols),
-            &definition_type_name(value, symbols),
-        ),
-        other => other.rtti_name(),
     }
 }
