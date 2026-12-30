@@ -1,8 +1,11 @@
 target
-long-precompiled.rsblob
+
 output.py
 output.short.py
 code.ws
 
 ast-comparison.first
 ast-comparison.second
+
+long-precompiled.rsblob
+precompiled.rsblob
