@@ -10,7 +10,14 @@ where
         let (mut i, size) = ast::parse_compressed_i32(i)?;
         let mut elements = Vec::new();
         if size > 0 {
-            elements.reserve_exact(size as usize);
+            elements
+                .try_reserve_exact(size as usize)
+                .map_err(|_| {
+                    nom::Err::Error(nom::error::Error::new(
+                        i,
+                        nom::error::ErrorKind::Eof,
+                    ))
+                })?;
 
             for _ in 0..size {
                 let (new_i, element) = Self::parse(i)?;
@@ -27,7 +34,14 @@ where
         let (mut i, size) = ast::parse_compressed_u32(i)?;
         let mut elements = Vec::new();
         if size > 0 {
-            elements.reserve_exact(size as usize);
+            elements
+                .try_reserve_exact(size as usize)
+                .map_err(|_| {
+                    nom::Err::Error(nom::error::Error::new(
+                        i,
+                        nom::error::ErrorKind::Eof,
+                    ))
+                })?;
 
             for _ in 0..size {
                 let (new_i, element) = Self::parse(i)?;

@@ -1,5 +1,6 @@
 use crate::parser::prelude::*;
 
+#[derive(Debug)]
 pub struct ImportProperty {
     pub name: CName,
     pub type_ref: ImportTypeRef,

@@ -1,9 +1,28 @@
 use crate::parser::prelude::*;
 
-#[derive(Debug)]
 pub struct ByteCodeRef {
     size: u32,
     inner: Vec<u8>,
+}
+
+impl std::fmt::Debug for ByteCodeRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::parser::ast::ParsedFunctionBytecode;
+
+        let parsed = ParsedFunctionBytecode::parse(&self.inner)
+            .ok()
+            .map(|(_, parsed)| parsed);
+        let mut debug = f.debug_struct("ByteCodeRef");
+        debug.field("size", &self.size);
+
+        if let Some(parsed) = &parsed {
+            debug.field("instructions", &parsed.instructions);
+        } else {
+            debug.field("inner", &self.inner);
+        }
+
+        debug.finish()
+    }
 }
 
 impl WithParsing for ByteCodeRef {

@@ -104,7 +104,7 @@ pub fn parse_compressed_i32(mut i: &[u8]) -> IResult<&[u8], i32> {
     }
 
     match is_negative > 0 {
-        true => Ok((i, result as i32 * -1)),
+        true => Ok((i, result.wrapping_neg())),
         false => Ok((i, result as i32)),
     }
 }
@@ -118,7 +118,7 @@ pub fn parse_string(i: &[u8]) -> IResult<&[u8], String> {
 
     if len <= 0 {
         // utf8
-        let (i, slice) = take((len * -1) as usize)(i)?;
+        let (i, slice) = take(len.unsigned_abs() as usize)(i)?;
 
         return Ok((i, String::from_utf8_lossy(slice).to_string()));
     } else {

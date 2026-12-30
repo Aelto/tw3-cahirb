@@ -59,14 +59,29 @@ impl WithWriting for RsBlob {
 }
 
 impl RsBlob {
+    /// Returns the bytes after the variable-length rsblob header.
+    pub fn payload_slice(data: &[u8]) -> Option<&[u8]> {
+        let (i, _) = parse_u32(data).ok()?;
+        let (i, _) = parse_string(i).ok()?;
+        let (i, _) = parse_string(i).ok()?;
+        let (i, _) = CDateTime::parse(i).ok()?;
+        let (i, _) = parse_string(i).ok()?;
+        Some(i)
+    }
+
     pub fn from_file(path: &str) -> Self {
         let data: Vec<u8> = std::fs::read(path).expect("failed to read .rsblob bytes");
 
         Self::from_bytes(&data)
     }
 
+    /// Tries to parse a blob and returns `None` when its structure is invalid.
+    pub fn try_from_bytes(data: &[u8]) -> Option<Self> {
+        Self::parse(data).ok().map(|(_, blob)| blob)
+    }
+
     pub fn from_bytes(data: &[u8]) -> Self {
-        Self::parse(data).map_err(|_| ()).expect("Failed to parse").1
+        Self::try_from_bytes(data).expect("Failed to parse")
     }
 
     fn parse(i: &[u8]) -> IResult<&[u8], Self> {
@@ -149,6 +164,12 @@ impl RsBlob {
     fn parse_string_table<'a>(whole: &'a [u8], i: &'a [u8]) -> IResult<&'a [u8], Vec<String>> {
         let string_table_offset = {
             let len = i.len();
+            if len < 4 {
+                return Err(nom::Err::Error(nom::error::Error::new(
+                    i,
+                    nom::error::ErrorKind::Eof,
+                )));
+            }
             let end = &i[len - 4..len];
 
             let (end, string_table_offset) = parse_u32(end)?;
@@ -156,7 +177,12 @@ impl RsBlob {
             string_table_offset as usize
         };
 
-        let string_table_slice = &whole[string_table_offset..];
+        let string_table_slice = whole.get(string_table_offset..).ok_or_else(|| {
+            nom::Err::Error(nom::error::Error::new(
+                whole,
+                nom::error::ErrorKind::Eof,
+            ))
+        })?;
         let (mut sts, string_table_size) = parse_u32(string_table_slice)?;
         let mut string_table = Vec::new();
 

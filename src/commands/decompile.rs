@@ -1,0 +1,121 @@
+use orx_parallel::{IntoParIter, ParIter};
+
+use crate::parser::{WithInstructionEmitting, ast::FunctionDefinition};
+use crate::{decompiler, parser};
+
+pub fn parse_and_emit_instructions(blob: parser::RsBlob) {
+    let mut parsed_functions = Vec::new();
+
+    for class in &blob.classes {
+        for function in &class.functions {
+            println!("parsing {}", function.name);
+            parsed_functions.push(function.parse_bytecode());
+        }
+    }
+
+    for func in &blob.ext_replace_global_functions {
+        println!("parsing {}", func.name);
+        parsed_functions.push(func.parse_bytecode());
+    }
+
+    for func in &blob.ext_replace_class_functions {
+        println!("parsing {}", func.name);
+        parsed_functions.push(func.parse_bytecode());
+    }
+
+    for func in &blob.ext_add_functions {
+        println!("parsing {}", func.name);
+        parsed_functions.push(func.parse_bytecode());
+    }
+
+    for func in &blob.ext_wrap_functions {
+        println!("parsing {}", func.name);
+        parsed_functions.push(func.parse_bytecode());
+    }
+
+    let mut code = String::new();
+    for body in parsed_functions {
+        use std::fmt::Write;
+
+        writeln!(code, "{}", body.definition_description);
+        body.emit_instruction(&mut code);
+        code.push_str("\n\n");
+    }
+
+    println!("{code}");
+    std::fs::write("output.py", code).unwrap();
+}
+
+#[allow(dead_code)]
+fn decompile_bytecode(blob: parser::RsBlob) {
+    use decompiler::ast::FunctionDeclaration;
+    use orx_parallel::ParallelizableCollection;
+
+    fn decompile_function_definitions(
+        defs: impl ParIter<Item = FunctionDefinition>,
+    ) -> Vec<FunctionDeclaration> {
+        defs.filter_map(|function: FunctionDefinition| {
+            let parsed = function.parse_bytecode();
+            let instructions_iter = decompiler::InstructionsIter::new(&parsed.instructions);
+            let definition = function.parse_definition();
+            let result = FunctionDeclaration::decompile(instructions_iter, definition);
+
+            match result {
+                Ok(v) => {
+                    if v.0.is_finished() {
+                        Some(v.1)
+                    } else {
+                        println!("❌ Failed to decompile {}", function.name);
+                        println!(
+                            "  stopped at {:?}",
+                            v.0.peek().map(|i| i.into_emitted_instruction())
+                        );
+                        dbg!(&v.1);
+                        None
+                    }
+                }
+                Err(e) => {
+                    println!("❌ Failed to decompile {}", function.name);
+                    println!("  error = {e}");
+                    None
+                }
+            }
+        })
+        .collect()
+    }
+
+    let class_functions =
+        decompile_function_definitions(blob.classes.into_par().flat_map(|c| c.functions));
+    let global_functions = decompile_function_definitions(blob.global_functions.into_par());
+    let ext_wrap_functions = decompile_function_definitions(blob.ext_wrap_functions.into_par());
+    let ext_add_functions = decompile_function_definitions(blob.ext_add_functions.into_par());
+    let ext_replace_class_functions =
+        decompile_function_definitions(blob.ext_replace_class_functions.into_par());
+    let ext_replace_global_functions =
+        decompile_function_definitions(blob.ext_replace_global_functions.into_par());
+
+    let all_functions = class_functions
+        .iter()
+        .chain(global_functions.iter())
+        .chain(ext_wrap_functions.iter())
+        .chain(ext_add_functions.iter())
+        .chain(ext_replace_class_functions.iter())
+        .chain(ext_replace_global_functions.iter());
+
+    let mut count = 0;
+    let mut output = String::new();
+    for result in all_functions {
+        use crate::decompiler::WithCodeEmitting;
+
+        let mut emitter = crate::decompiler::CodeEmitter::new();
+        emitter.linebreak();
+        result.emit_code(&mut emitter);
+        emitter.linebreak();
+
+        output.push_str(emitter.to_string());
+        count += 1;
+    }
+
+    std::fs::write("code.ws", &output).unwrap();
+    println!("Decompiled {count} functions");
+}
