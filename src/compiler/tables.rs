@@ -57,6 +57,8 @@ impl BlobTables {
 
     pub fn import_type(&mut self, ty: &Type, symbols: &Symbols) -> ImportTypeRef {
         let kind = match ty {
+            // CGUID is a simple native value type, not a numeric fundamental.
+            Type::Primitive(name) if name == "CGUID" => TypeKind::Simple,
             Type::Bool | Type::Int | Type::Float | Type::Byte | Type::Primitive(_) => {
                 TypeKind::Fundamental
             }

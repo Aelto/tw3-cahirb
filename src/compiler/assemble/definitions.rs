@@ -178,10 +178,9 @@ impl Assembler<'_> {
         let name = self.tables.name(&decl.name);
         let override_class = self.tables.name(&plan.override_class);
 
-        let signature = match plan.signature {
-            Some(signature) => signature,
-            None => FunctionSignature::from_decl(self.symbols, decl)?,
-        };
+        // Annotated bodies are compiled with the target signature, but the
+        // blob describes this declaration rather than the wrapped target.
+        let signature = FunctionSignature::from_decl(self.symbols, decl)?;
         let return_type = match signature.return_type {
             Type::Void => None,
             ty => Some(self.property("__return", &ty, 0x40, "")),

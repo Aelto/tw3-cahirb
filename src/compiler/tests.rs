@@ -10,7 +10,7 @@ use super::{
     },
     parser::parse_source,
     symbols::{Symbols, Type},
-    tables::BlobTables,
+    tables::{BlobTables, TypeKind},
     SourceFile,
 };
 use crate::parser::ast::{FunctionDefinition, FunctionRef, ImportTypeRef, Op};
@@ -593,6 +593,44 @@ fn assembler_returns_diagnostics_instead_of_a_partial_blob() {
 }
 
 #[test]
+fn float_default_values_keep_literal_suffix() {
+    let blob = assemble_source_result(
+        r#"
+            class Example {
+                default lower = 1.0f;
+                default upper = 2.0F;
+            }
+        "#,
+    )
+    .expect("float defaults should assemble");
+
+    let values = blob.classes[0]
+        .default_values
+        .iter()
+        .map(|definition| definition.value.value.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(values, vec!["1.0f", "2.0F"]);
+}
+
+#[test]
+fn cguid_uses_simple_import_type_kind() {
+    let mut tables = BlobTables::default();
+    let symbols = Symbols::default();
+
+    let guid = tables.import_type(&Type::Primitive("CGUID".to_owned()), &symbols);
+    assert_eq!(
+        tables.import_types[guid.index as usize].kind,
+        TypeKind::Simple as u32
+    );
+
+    let uint64 = tables.import_type(&Type::Primitive("Uint64".to_owned()), &symbols);
+    assert_eq!(
+        tables.import_types[uint64.index as usize].kind,
+        TypeKind::Fundamental as u32
+    );
+}
+
+#[test]
 fn function_signatures_share_explicit_and_default_returns() {
     let source = r#"
         function globalDefault() {}
@@ -1164,19 +1202,21 @@ fn switch_case_labels_use_enclosing_scope() {
 }
 
 #[test]
-fn wrap_and_replace_plans_use_target_signatures() {
+fn wrap_and_replace_use_target_for_body_and_declaration_for_metadata() {
     let blob = assemble_source_result(
         r#"
             event Foo() {}
-            @wrapMethod function Foo() {}
+            @wrapMethod function Foo() { return wrappedMethod(); }
             function ReplaceTarget(): int {}
-            @replaceMethod function ReplaceTarget() { return 1; }
+            @replaceMethod function ReplaceTarget(): int { return 1; }
         "#,
     )
     .expect("matching wrap and replace declarations should assemble");
 
     let wrapped = &blob.ext_wrap_functions[0];
-    assert_eq!(return_type_name(&blob, wrapped), Some("Bool".to_owned()));
+    // Compiling the body uses the event target's Bool signature, but the
+    // wrapper declaration itself has no return type in the emitted blob.
+    assert_eq!(return_type_name(&blob, wrapped), None);
     assert_ne!(wrapped.flags & 0x20, 0);
 
     let replaced = &blob.ext_replace_global_functions[0];

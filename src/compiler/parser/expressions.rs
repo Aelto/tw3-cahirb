@@ -184,7 +184,7 @@ impl Parser {
 
         let kind = match token.tok {
             Tok::Int(v) => ExprKind::Int(v),
-            Tok::Float(v) => ExprKind::Float(v, token.text.trim_end_matches(['f', 'F']).to_owned()),
+            Tok::Float(v) => ExprKind::Float(v, token.text.clone()),
             Tok::Str(s) => ExprKind::Str(s),
             Tok::Name(s) => ExprKind::Name(s),
             Tok::Punct("(") => {
