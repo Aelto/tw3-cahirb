@@ -5,5 +5,5 @@ pub use variable_hoisting::PreprocessorVariableHoisting;
 
 /// A preprocessing pass that can transform AST nodes.
 pub trait WithPreprocessing: Sized {
-    fn function_declaration(self, _function: &mut FunctionDecl) {}
+  fn function_declaration(self, _function: &mut FunctionDecl) {}
 }

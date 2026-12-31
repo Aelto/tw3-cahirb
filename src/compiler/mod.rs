@@ -29,71 +29,71 @@ pub use source::{ParsedScripts, SourceFile, SourceSet};
 
 #[derive(Debug)]
 pub struct CompileInput<'a> {
-    pub vanilla_roots: &'a [PathBuf],
-    pub rtti_dump: &'a Path,
-    pub script_roots: &'a [PathBuf],
+  pub vanilla_roots: &'a [PathBuf],
+  pub rtti_dump: &'a Path,
+  pub script_roots: &'a [PathBuf],
 }
 
 pub fn compile(input: &CompileInput) -> CompileResult<crate::parser::RsBlob> {
-    check_not_found_directories(input)?;
+  check_not_found_directories(input)?;
 
-    let scripts = script_parsing::parse_scripts(input)?;
-    let mod_files = scripts.mod_files;
-    let vanilla_files = scripts.vanilla_files;
-    let rtti = rtti::load(input.rtti_dump)?;
+  let scripts = script_parsing::parse_scripts(input)?;
+  let mod_files = scripts.mod_files;
+  let vanilla_files = scripts.vanilla_files;
+  let rtti = rtti::load(input.rtti_dump)?;
 
-    let mut symbols = symbols::Symbols::default();
-    symbols.add_enums(&mod_files, true);
-    symbols.add_enums(&vanilla_files, true);
-    symbols.add_rtti_enums(&rtti);
-    symbols.add_rtti_simple_types(&rtti);
+  let mut symbols = symbols::Symbols::default();
+  symbols.add_enums(&mod_files, true);
+  symbols.add_enums(&vanilla_files, true);
+  symbols.add_rtti_enums(&rtti);
+  symbols.add_rtti_simple_types(&rtti);
 
-    symbols.add_type_names(&mod_files);
-    symbols.add_type_names(&vanilla_files);
-    symbols.add_rtti_classes(&rtti);
+  symbols.add_type_names(&mod_files);
+  symbols.add_type_names(&vanilla_files);
+  symbols.add_rtti_classes(&rtti);
 
-    symbols.add_members(&mod_files)?;
-    symbols.add_members(&vanilla_files)?;
-    symbols.validate_inheritance()?;
-    symbols.add_rtti_properties(&rtti)?;
+  symbols.add_members(&mod_files)?;
+  symbols.add_members(&vanilla_files)?;
+  symbols.validate_inheritance()?;
+  symbols.add_rtti_properties(&rtti)?;
 
-    assemble::assemble(&symbols, &mod_files)
+  assemble::assemble(&symbols, &mod_files)
 }
 
 fn check_not_found_directories(input: &CompileInput<'_>) -> CompileResult<()> {
-    let mut missing = Vec::new();
-    for root in input.script_roots.iter().chain(input.vanilla_roots) {
-        match std::fs::metadata(root) {
-            Ok(metadata) if metadata.is_dir() => {}
-            Ok(_) => missing.push(root.clone()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                missing.push(root.clone());
-            }
-            Err(error) => {
-                return Err(Diagnostic::in_file(
-                    root.clone(),
-                    format!("failed to inspect directory: {error}"),
-                ));
-            }
-        }
+  let mut missing = Vec::new();
+  for root in input.script_roots.iter().chain(input.vanilla_roots) {
+    match std::fs::metadata(root) {
+      Ok(metadata) if metadata.is_dir() => {}
+      Ok(_) => missing.push(root.clone()),
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        missing.push(root.clone());
+      }
+      Err(error) => {
+        return Err(Diagnostic::in_file(
+          root.clone(),
+          format!("failed to inspect directory: {error}"),
+        ));
+      }
     }
+  }
 
-    if !missing.is_empty() {
-        let message = format!(
-            "directories not found: {}",
-            missing
-                .iter()
-                .map(|root| root.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        let error = Diagnostic::new(message);
-        return Err(if missing.len() == 1 {
-            error.with_path(missing[0].clone())
-        } else {
-            error
-        });
-    }
+  if !missing.is_empty() {
+    let message = format!(
+      "directories not found: {}",
+      missing
+        .iter()
+        .map(|root| root.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+    );
+    let error = Diagnostic::new(message);
+    return Err(if missing.len() == 1 {
+      error.with_path(missing[0].clone())
+    } else {
+      error
+    });
+  }
 
-    Ok(())
+  Ok(())
 }
