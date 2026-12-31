@@ -1,19 +1,19 @@
-use super::super::ast::{Expr, Stmt, StmtKind, SwitchItem};
+use super::super::ast::{Expr, FieldDecl, Stmt, StmtKind, SwitchItem};
 use super::super::error::Diagnostic;
 use super::super::symbols::Type;
 use super::builder::Slot;
-use super::{FunctionCompiler, LoopLabels, R};
+use super::{FunctionCompiler, LocalBinding, LoopLabels, R};
 use crate::parser::ast::{Op, VariableRef};
 
 impl<'a> FunctionCompiler<'a> {
-    pub(super) fn statement(&mut self, statement: &Stmt) -> R<()> {
-        let line = statement.line;
-
-        match &statement.kind {
-            StmtKind::Var(decl) => {
-                let bindings = self.prepare_locals(decl, line)?;
+    fn compile_local_initializer(
+        &mut self,
+        decl: &FieldDecl,
+        line: u32,
+        bindings: &[LocalBinding],
+    ) -> R<()> {
                 if let Some(init) = &decl.initializer {
-                    for binding in &bindings {
+            for binding in bindings {
                         self.breakpoint(line);
                         self.emit(Op::Assign);
                         let name = self.tables.name(&binding.emitted_name);
@@ -23,7 +23,24 @@ impl<'a> FunctionCompiler<'a> {
                         self.expr_as(init, &binding.ty)?;
                     }
                 }
+        Ok(())
+    }
+
+    pub(super) fn statement(&mut self, statement: &Stmt) -> R<()> {
+        let line = statement.line;
+
+        match &statement.kind {
+            StmtKind::Var(decl) => {
+                let bindings = self.prepare_locals(decl, line)?;
+                self.compile_local_initializer(decl, line, &bindings)?;
                 self.install_locals(&bindings);
+            }
+            StmtKind::HoistedVar { .. } => {}
+            StmtKind::VarInit { id, decl } => {
+                let bindings = self.prepare_locals(decl, line)?;
+                self.compile_local_initializer(decl, line, &bindings)?;
+                self.install_locals(&bindings);
+                self.hoisted_bindings.insert(*id, bindings);
             }
             StmtKind::Expr(expr) => {
                 self.breakpoint(line);

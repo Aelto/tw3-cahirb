@@ -1,8 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::ast::*;
 use super::error::{CompileResult, Diagnostic};
+use super::preprocessing::{PreprocessorVariableHoisting, WithPreprocessing};
 use super::symbols::*;
 use super::tables::*;
 
@@ -101,6 +102,7 @@ pub struct FunctionCompiler<'a> {
     params: HashMap<String, Type>,
     scopes: Vec<LocalScope>,
     locals: Vec<LocalBinding>,
+    hoisted_bindings: BTreeMap<usize, Vec<LocalBinding>>,
     used_local_names: HashSet<String>,
     return_type: Type,
     builder: BytecodeBuilder,
@@ -126,6 +128,10 @@ pub fn compile_body_with_signature(
     wrap: Wrap,
     signature: FunctionSignature,
 ) -> R<CompiledBody> {
+    let mut preprocessed = decl.clone();
+    PreprocessorVariableHoisting::new().function_declaration(&mut preprocessed);
+    let decl = &preprocessed;
+
     let mut params = HashMap::new();
     for param in &signature.params {
         if params.contains_key(&param.name) {
@@ -148,6 +154,7 @@ pub fn compile_body_with_signature(
         params,
         scopes: vec![LocalScope::default()],
         locals: Vec::new(),
+        hoisted_bindings: BTreeMap::new(),
         used_local_names,
         return_type: signature.return_type,
         builder: BytecodeBuilder::new(),
@@ -165,7 +172,7 @@ pub fn compile_body_with_signature(
     }
 
     let locals = compiler
-        .locals
+        .ordered_locals()
         .iter()
         .map(|local| (local.emitted_name.clone(), local.ty.clone()))
         .collect();
@@ -244,6 +251,29 @@ impl<'a> FunctionCompiler<'a> {
                     .clone()
             })
         })
+    }
+
+    fn ordered_locals(&self) -> Vec<LocalBinding> {
+        let mut ordered = Vec::with_capacity(self.locals.len());
+        let mut included = HashSet::new();
+
+        // VarInit IDs follow the hoisted declaration order assigned by the
+        // preprocessing pass. Append any legacy locals defensively.
+        for bindings in self.hoisted_bindings.values() {
+            for binding in bindings {
+                included.insert(binding.id.0);
+                ordered.push(binding.clone());
+            }
+        }
+
+        ordered.extend(
+            self.locals
+                .iter()
+                .filter(|binding| !included.contains(&binding.id.0))
+                .cloned(),
+        );
+
+        ordered
     }
 
     fn unique_local_name(&mut self, source_name: &str, id: LocalId) -> String {

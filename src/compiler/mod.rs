@@ -1,4 +1,5 @@
 pub mod error;
+pub mod preprocessing;
 pub mod source;
 
 mod assemble;

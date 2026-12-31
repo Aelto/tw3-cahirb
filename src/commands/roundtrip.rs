@@ -2,9 +2,9 @@ use super::compare::compare_bytes;
 use crate::parser;
 
 pub fn run(path: &str) -> bool {
+    use parser::WithParsing;
     use parser::WithWriting;
     use parser::ast::{ByteCodeRef, ParsedFunctionBytecode};
-    use parser::WithParsing;
 
     let original = std::fs::read(path).expect("failed to read .rsblob bytes");
 

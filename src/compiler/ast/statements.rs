@@ -10,6 +10,16 @@ pub struct Stmt {
 #[derive(Debug, Clone)]
 pub enum StmtKind {
     Var(FieldDecl),
+    /// A declaration collected for the function's local table.
+    HoistedVar {
+        id: usize,
+        decl: FieldDecl,
+    },
+    /// The original declaration point, retained for initialization and scoping.
+    VarInit {
+        id: usize,
+        decl: FieldDecl,
+    },
     Expr(Expr),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     While(Expr, Box<Stmt>),
