@@ -9,6 +9,10 @@ compile_scripts := "/mnt/d/dev/github/tw3-3d-markers-collection/release/precompi
 compile:
     cargo run compile "{{ compile_output }}" "{{ gamescripts }}" "{{ rtti_dump }}" "{{ compile_scripts }}"
 
+compile_example_hoisted_variables:
+    @ cargo run compile "{{ compile_output }}" "{{ gamescripts }}" "{{ rtti_dump }}" ./mods-example/modVariableHoisted
+    @ cargo run decompile instructions
+
 roundtrip_rsblob := "/mnt/d/dev/github/tw3-3d-markers-collection/release/precompiled/mods/mod3dmarkerscollection_precompiled/content/precompiled.rsblob"
 roundtrip:
     cargo run roundtrip "{{ roundtrip_rsblob }}"

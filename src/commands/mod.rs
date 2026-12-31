@@ -36,10 +36,17 @@ pub fn run(args: Vec<String>) {
     [command, output, vanilla, rtti_dump, roots @ ..] if command == "compile" => {
       compile::run(output, vanilla, rtti_dump, roots);
     }
-    _ => {
+    [command, mode, ..] if command == "decompile" && mode == "instructions" => {
+      println!("decompiling `precompiled.rsblob` into bytecode instructions");
+
       let mut blob = parser::RsBlob::from_file("precompiled.rsblob");
       parser::TableManager::init(&mut blob);
       decompile::parse_and_emit_instructions(blob);
+    }
+    _ => {
+      let mut blob = parser::RsBlob::from_file("precompiled.rsblob");
+      parser::TableManager::init(&mut blob);
+      decompile::decompile_bytecode(blob);
     }
   }
 }

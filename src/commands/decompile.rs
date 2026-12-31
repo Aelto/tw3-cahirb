@@ -117,5 +117,5 @@ pub fn decompile_bytecode(blob: parser::RsBlob) {
   }
 
   std::fs::write("code.ws", &output).unwrap();
-  println!("Decompiled {count} functions");
+  println!("Decompiled {count} functions and resulting ws code written to `code.ws`");
 }
